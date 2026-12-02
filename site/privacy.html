@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Scratchpad's privacy policy: the app collects no personal data.">
+  <meta name="description" content="Learn how Scratchpad stores notes and handles updates, agent access, and Apple diagnostics.">
   <meta name="theme-color" content="#090d16">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; upgrade-insecure-requests">
   <title>Privacy Policy — Scratchpad</title>
@@ -29,23 +29,27 @@
     <h1>Privacy Policy</h1>
     <p class="policy-date">Effective November 7, 2026</p>
 
-    <p>Scratchpad is a local-first note editor. This policy covers every edition of the app: the Mac App Store edition (listed as Scratchpad Notes) and the editions downloaded from this website or GitHub. <strong>Scratchpad does not collect, transmit, sell or share your personal data.</strong> It has no accounts, analytics, advertising, tracking or sync service.</p>
+    <p>Scratchpad is a local-first note editor. This policy covers the Mac App Store edition (Scratchpad Notes), TestFlight builds, and editions downloaded from this website or GitHub. Scratchpad has no accounts, built-in analytics, advertising, tracking or sync service.</p>
 
-    <h2>Your notes stay on your device</h2>
-    <p>Notes, folders, trash and settings are stored on your device. They are kept in the app's own storage, or in workspace, export and backup files that you choose. They are never sent to the developer or to anyone else, and you can delete them at any time.</p>
+    <h2>Where your notes are stored</h2>
+    <p>Scratchpad keeps app settings on your device. Notes, folders and trash are kept in the app's local storage or in a workspace file you choose. Scratchpad saves exports and manual backups to locations you choose. The app does not upload your notes to the developer.</p>
+
+    <h2>Deleting notes and copies</h2>
+    <p>Deleted notes stay in the collection's trash until you choose <strong>Empty Trash…</strong> from the trash menu. Clearing the local collection or restoring a backup creates a safety copy first. Recovery files can also contain note content. Scratchpad keeps these files in the <code>collection-backups</code> and <code>local-recovery</code> folders in its app data. These copies have no automatic expiry. To remove them, delete the relevant files separately, along with any workspace files, exports or backups you no longer want to keep.</p>
 
     <h2>When Scratchpad uses the network</h2>
     <ul>
-      <li><strong>Update checks</strong> exist only in the editions downloaded from this website or GitHub. They are off by default. When you check for updates, the app requests a public release file from GitHub Pages. GitHub receives normal connection information such as your IP address, but no notes, workspace data or identifiers. The Mac App Store edition has no update check, because the App Store delivers its updates.</li>
-      <li><strong>Agent access</strong> is optional and off until you turn it on. It lets AI tools on your own computer read or change notes you allow, through a connection that stays on your device. Scratchpad itself sends nothing over the internet for this. A tool you connect may have its own privacy practices.</li>
+      <li><strong>Update checks</strong> are available in the editions downloaded from this website or GitHub. Automatic checks are off by default. A manual or enabled automatic check requests public release information from GitHub Pages, which receives connection information such as your IP address. The request contains no notes, workspace data, or account or device IDs. The App Store delivers updates for its edition.</li>
+      <li><strong>Agent access</strong> is off when Scratchpad launches. Turning it on lets connected tools on your device read the open collection, including unsaved edits. Write access requires separate permissions. Scratchpad sends tool results over a local connection, and a connected tool may send those results, including note content, to its model provider under its own privacy policy. Turn off <strong>Agent access</strong> in the Scratchpad menu to stop future access.</li>
       <li><strong>Links</strong> in your notes, and links to documentation, open in your web browser only when you click them. Previewing a note does not load remote images.</li>
     </ul>
 
-    <h2>Information Apple may share</h2>
-    <p>If you install Scratchpad from the Mac App Store or TestFlight and allow it in your Mac's settings, Apple may share crash reports and basic usage statistics with the developer. Apple handles this under its own privacy policy, and the developer uses it only to fix problems. TestFlight also shares any feedback you choose to send.</p>
+    <h2>Mac App Store diagnostics</h2>
+    <p>Apple may share crash reports and usage statistics with the developer if you allow this in your Mac's analytics settings. You can turn off sharing with app developers in <strong>System Settings → Privacy &amp; Security → Analytics &amp; Improvements</strong>.</p>
 
-    <h2>Children</h2>
-    <p>Scratchpad collects no information from anyone, including children.</p>
+    <h2>TestFlight beta testing</h2>
+    <p>When you test a beta through TestFlight, Apple automatically shares crash logs, usage information and device details with the developer. If you receive an email invitation, the developer can also see the name and email address used for the invitation. Apple also shares feedback you choose to submit, including any screenshots you attach. Automatic sharing is part of participating in TestFlight. See <a href="https://www.apple.com/legal/privacy/data/en/test-flight/">Apple's TestFlight privacy notice</a> for details about what Apple collects and keeps.</p>
+    <p>The developer uses diagnostics and feedback to investigate and fix problems. If the developer saves a copy outside Apple's tools to investigate a report, that copy is kept only as long as needed to resolve the issue. To request access to or deletion of your TestFlight information, use the developer's feedback email address in TestFlight or reply to your email invitation.</p>
 
     <h2>Changes</h2>
     <p>If this policy changes, the new version will be published on this page with a new effective date. Its history is public in the project's <a href="https://github.com/crims0n/scratchpad/commits/main/site/privacy.html">source repository</a>.</p>
