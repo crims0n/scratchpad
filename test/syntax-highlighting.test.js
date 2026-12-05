@@ -47,6 +47,12 @@ test("bundled SPL grammar colors commands, fields, functions, strings, macros, a
   assert.equal(colored(spl, ranges, "syntax-punctuation").length, 3);
 });
 
+test("SPL highlighting keeps qualified field names whole", () => {
+  const spl = 'index=web | where host.name = "example" AND source:type != "access"';
+  const ranges = tokens(spl, { format: "SPL" });
+  assert.deepEqual(colored(spl, ranges, "syntax-code"), ["index", "host.name", "source:type"]);
+});
+
 test("labeled spl and splunk preview fences use the bundled SPL grammar", () => {
   const dom = new JSDOM(`<main><pre><code class="language-spl">index=main | stats count</code></pre><pre><code class="language-splunk">| makeresults</code></pre></main>`);
   const container = dom.window.document.querySelector("main");

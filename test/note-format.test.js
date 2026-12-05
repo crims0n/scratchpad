@@ -67,6 +67,26 @@ test('recognizes common Markdown and keeps fenced structured examples as Markdow
   ]) assert.equal(detect(content), 'MD', content);
 });
 
+test('recognizes table separators with horizontal indentation and optional opening pipes', () => {
+  assert.equal(detect('Name | Value\n\n\t| :--- | ---: |\nItem | 3'), 'MD');
+  assert.equal(detect('Name | Value\n  :--- | ---: |\nItem | 3'), 'MD');
+});
+
+test('inline code pairs whole backtick runs and keeps quoted pipes out of SPL detection', () => {
+  assert.equal(detect('Run ``echo `name` | stats count | sort - count`` in the example.'), 'MD');
+  assert.equal(detect('A literal ``backtick` in prose.'), 'TXT');
+  assert.equal(detect('error | ``my_macro(`host`)`` | stats count | sort - count'), 'SPL');
+});
+
+test('long notes still use full-document block and structured format hints', () => {
+  const prose = 'Meeting notes for the operations team.\n'.repeat(1200);
+  assert.equal(detect(prose), 'TXT');
+  assert.equal(detect(`See **summary** for the outcome.\n${prose}`), 'MD');
+  assert.equal(detect(`${prose}\n# Follow-up`), 'MD');
+  assert.equal(detect(`${prose}\nSee **summary** for the outcome.`), 'TXT');
+  assert.equal(detect(`index=web host.name=example source:type=access\n${prose}`), 'SPL');
+});
+
 test('recognizes CSV with consistent columns, quoted commas, escapes, and multiline fields', () => {
   for (const content of [
     'name,age\nAlice,30', 'name,age\r\nAlice,30\r\n',
