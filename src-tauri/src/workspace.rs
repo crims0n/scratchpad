@@ -111,10 +111,17 @@ impl Workspaces {
         grants
             .paths
             .retain(|path, _| Some(path) == current.as_ref());
-        grants
-            .paths
-            .entry(path.clone())
-            .or_insert_with(|| Arc::new(Mutex::new(can_create)));
+        if can_create {
+            // A fresh Save choice can reauthorize a deleted current workspace.
+            grants
+                .paths
+                .insert(path.clone(), Arc::new(Mutex::new(true)));
+        } else {
+            grants
+                .paths
+                .entry(path.clone())
+                .or_insert_with(|| Arc::new(Mutex::new(false)));
+        }
         grants.protected.insert(path.clone());
         Ok(path)
     }
@@ -373,6 +380,31 @@ mod tests {
         assert!(workspaces.open(path.to_str().unwrap()).is_err());
         assert!(!path.exists());
         std::fs::remove_dir(directory).unwrap();
+    }
+
+    #[test]
+    fn a_create_choice_reauthorizes_a_missing_current_workspace() {
+        let directory = directory();
+        let workspaces = Workspaces::default();
+        let path = workspaces
+            .authorize(&directory.join("current.sqlite"), true)
+            .unwrap();
+        let path_str = path.to_str().unwrap();
+        drop(workspaces.open(path_str).unwrap());
+        workspaces.set_current(Some(&path)).unwrap();
+        std::fs::remove_file(&path).unwrap();
+
+        assert!(workspaces.authorize(&path, false).is_err());
+        assert!(workspaces.open(path_str).is_err());
+        assert!(!path.exists());
+
+        assert_eq!(workspaces.authorize(&path, true).unwrap(), path);
+        drop(workspaces.open(path_str).unwrap());
+        assert!(path.is_file());
+
+        std::fs::remove_file(&path).unwrap();
+        assert!(workspaces.open(path_str).is_err());
+        assert!(!path.exists());
     }
 
     #[test]
