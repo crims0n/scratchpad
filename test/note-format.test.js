@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import assert from 'node:assert/strict';
+import { performance } from 'node:perf_hooks';
 import test from 'node:test';
 import { JSDOM } from 'jsdom';
 import { createNoteFormatDetector, detectNoteFormat } from '../src/note-format.js';
@@ -85,6 +86,22 @@ test('long notes still use full-document block and structured format hints', () 
   assert.equal(detect(`${prose}\n# Follow-up`), 'MD');
   assert.equal(detect(`${prose}\nSee **summary** for the outcome.`), 'TXT');
   assert.equal(detect(`index=web host.name=example source:type=access\n${prose}`), 'SPL');
+});
+
+test('format detection stays fast on long backtracking-prone inputs', () => {
+  const cases = [
+    ['SPL terms on long identifier', `index=1 ${'a'.repeat(50000)}`, 'TXT'],
+    ['Markdown table separator with long horizontal whitespace', `a\n${' '.repeat(40000)}x`, 'TXT'],
+    ['unclosed bold markers', '**a '.repeat(10000), 'TXT'],
+    ['unclosed emphasis markers', `${' *a'.repeat(10000)}b`, 'TXT'],
+    ['unmatched backtick run', `x ${'`'.repeat(10000)}${'a'.repeat(10000)}`, 'TXT']
+  ];
+  for (const [label, content, expected] of cases) {
+    const start = performance.now();
+    assert.equal(detect(content), expected, label);
+    const elapsed = performance.now() - start;
+    assert.ok(elapsed < 250, `${label} took ${elapsed.toFixed(1)} ms`);
+  }
 });
 
 test('recognizes CSV with consistent columns, quoted commas, escapes, and multiline fields', () => {
