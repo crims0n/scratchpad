@@ -4922,7 +4922,10 @@ function selectSecondaryNote(noteId) {
   }
   if (noteId === secondaryNoteId) return true;
   secondaryNoteId = noteId;
-  if (isSplitNoteMode) loadSecondaryNote();
+  if (isSplitNoteMode) {
+    populateSecondaryNoteSelect();
+    loadSecondaryNote();
+  }
   return true;
 }
 

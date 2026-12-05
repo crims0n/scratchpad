@@ -384,3 +384,32 @@ test("edits in either pane leave the other pane's preview and count update sched
   assert.equal(document.getElementById("markdown-preview").textContent.trim(), "One");
   await settle(250);
 });
+
+test("selecting a newly restored note in an empty secondary pane clears the placeholder option", async () => {
+  const app = await bootApp({
+    instance: 11,
+    storage: {
+      scratchpad_notes: [NOTES[0]],
+      scratchpad_trash: [{ id: "trash-two", deletedAt: 3, note: NOTES[1] }]
+    },
+    handlers: { load_workspace_preference: () => null }
+  });
+  const { document, Event } = app.dom.window;
+  const secondarySelect = document.getElementById("secondary-note-select");
+  const secondaryEditor = getAppElement("secondary-editor");
+
+  app.click("split-note-btn");
+  assert.equal(secondarySelect.querySelector('option[value=""]')?.textContent, "No other scratchpad");
+
+  app.click("trash-btn");
+  document.querySelector('[data-trash-id="trash-two"]').click();
+  await settle();
+  assert.equal(secondarySelect.querySelector('option[value=""]')?.textContent, "Choose a scratchpad");
+
+  secondarySelect.value = "note-two";
+  secondarySelect.dispatchEvent(new Event("change", { bubbles: true }));
+  assert.equal(secondarySelect.querySelector('option[value=""]'), null);
+  assert.equal(secondarySelect.value, "note-two");
+  assert.equal(secondaryEditor.readOnly, false);
+  assert.equal(secondaryEditor.value, NOTES[1].content);
+});
