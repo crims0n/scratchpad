@@ -231,11 +231,14 @@ test("connecting folders-only, trash-only, and new empty workspaces protects emp
     app.click("new-note-btn"); await app.settle();
     assert.equal(document.getElementById("empty-collection-prompt").hidden, true);
     assert.equal(getAppElement("editor").readOnly, false);
-    assert.equal(getAppElement("secondary-editor").readOnly, false);
+    assert.equal(getAppElement("secondary-editor").readOnly, true);
     await app.type("Saved in workspace");
     // The incremental save command is mocked separately from full saves.
     const saved = app.invocations.findLast(call => call.command === "save_note_db");
     assert.equal(saved.args.note.content, "Saved in workspace");
+    app.click("new-note-btn");
+    assert.equal(getAppElement("secondary-editor").readOnly, false);
+    assert.equal(getAppElement("secondary-editor").value, "Saved in workspace");
     if (typeof scenario.storage.scratchpad_notes === "string") assert.equal(app.storage.getItem("scratchpad_notes"), "{ damaged");
     app.dom.window.close();
   }

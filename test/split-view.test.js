@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as Diff from "diff";
+import { marked } from "marked";
 import { getAppElement, editorContent, bootApp, settle } from "./helpers/app-harness.js";
 
 const NOTES = [
@@ -109,13 +110,13 @@ test("compare mode highlights live note differences and clears with split view",
   assert.equal(primaryBackdrop.querySelector(".diff-line-removed"), null);
 });
 
-test("switching the secondary pane to the primary note stops comparison cleanly", async () => {
+test("the secondary dropdown, sidebar, and context menu keep the current note when the primary is requested", async () => {
   const app = await bootApp({
     instance: 3,
     storage: { scratchpad_notes: NOTES },
     handlers: { load_workspace_preference: () => null }
   });
-  const { document } = app.dom.window;
+  const { document, Event, MouseEvent } = app.dom.window;
   const compareButton = document.getElementById("compare-notes-btn");
 
   document.getElementById("split-note-btn").click();
@@ -123,13 +124,22 @@ test("switching the secondary pane to the primary note stops comparison cleanly"
   assert.ok(editorContent("editor").querySelector(".diff-line-removed"));
 
   const secondarySelect = document.getElementById("secondary-note-select");
+  assert.equal(secondarySelect.querySelector('option[value="note-one"]').disabled, true);
   secondarySelect.value = "note-one";
-  secondarySelect.dispatchEvent(new app.dom.window.Event("change", { bubbles: true }));
+  secondarySelect.dispatchEvent(new Event("change", { bubbles: true }));
+  assert.equal(secondarySelect.value, "note-two");
 
-  assert.equal(compareButton.disabled, true);
-  assert.equal(compareButton.getAttribute("aria-pressed"), "false");
-  assert.equal(editorContent("editor").querySelector(".diff-line-removed"), null);
-  assert.equal(editorContent("secondary-editor").querySelector(".diff-line-added"), null);
+  const primaryItem = document.querySelector('.note-item[data-id="note-one"]');
+  const secondaryEditor = getAppElement("secondary-editor");
+  secondaryEditor.focus();
+  primaryItem.click();
+  primaryItem.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
+  document.getElementById("ctx-open-side").click();
+
+  assert.equal(secondarySelect.value, "note-two");
+  assert.equal(secondaryEditor.value, NOTES[1].content);
+  assert.equal(compareButton.getAttribute("aria-pressed"), "true");
+  assert.ok(editorContent("editor").querySelector(".diff-line-removed"));
 });
 
 test("compare shows a change rail for blank lines when line numbers are off", async () => {
@@ -159,18 +169,44 @@ test("compare shows a change rail for blank lines when line numbers are off", as
   assert.equal(document.querySelector("#secondary-editor .note-editor-diff-gutter"), null);
 });
 
-test("compare is unavailable when both panes show the same note", async () => {
+test("a single note leaves the secondary pane empty and cannot be overwritten from there", async () => {
   const app = await bootApp({
     instance: 5,
     storage: { scratchpad_notes: [NOTES[0]] },
     handlers: { load_workspace_preference: () => null }
   });
-  const compareButton = app.dom.window.document.getElementById("compare-notes-btn");
+  const { document, Event } = app.dom.window;
+  const compareButton = document.getElementById("compare-notes-btn");
+  const secondarySelect = document.getElementById("secondary-note-select");
+  const secondaryTitle = document.getElementById("secondary-note-title");
+  const secondaryEditor = getAppElement("secondary-editor");
 
-  app.dom.window.document.getElementById("split-note-btn").click();
+  app.click("split-note-btn");
   assert.equal(compareButton.disabled, true);
   assert.equal(compareButton.title, "Choose a different note to compare");
   assert.equal(compareButton.getAttribute("aria-pressed"), "false");
+  assert.equal(secondarySelect.selectedOptions[0].textContent, "No other scratchpad");
+  assert.equal(secondaryEditor.readOnly, true);
+  assert.equal(secondaryTitle.readOnly, true);
+  assert.equal(secondaryEditor.value, "");
+
+  const primaryEditor = getAppElement("editor");
+  primaryEditor.value = "Unsaved primary edit";
+  primaryEditor.dispatchEvent(new Event("input"));
+  secondaryEditor.value = "Stale secondary edit";
+  secondaryEditor.dispatchEvent(new Event("input"));
+  secondaryTitle.value = "Stale secondary title";
+  secondaryTitle.dispatchEvent(new Event("input"));
+  await settle(450);
+  assert.equal(secondaryEditor.value, "");
+  assert.equal(secondaryTitle.value, "");
+  assert.equal(app.read("scratchpad_notes")[0].content, "Unsaved primary edit");
+  assert.equal(app.read("scratchpad_notes")[0].title, NOTES[0].title);
+
+  app.click("new-note-btn");
+  assert.equal(secondarySelect.value, "note-one");
+  assert.equal(secondaryEditor.readOnly, false);
+  assert.equal(secondaryEditor.value, "Unsaved primary edit");
 });
 
 test("compare debounces changed text and reuses cached results for redraws", async () => {
@@ -260,4 +296,120 @@ test("closing compare cancels a pending comparison", async () => {
   assert.equal(diffCalls, 1);
   assert.equal(document.getElementById("compare-notes-btn").getAttribute("aria-pressed"), "false");
   assert.equal(document.querySelector(".diff-line-removed, .diff-line-added"), null);
+});
+
+test("opening the secondary note in the primary pane keeps unsaved edits to both notes", async () => {
+  const app = await bootApp({ instance: 8, storage: { scratchpad_notes: NOTES } });
+  const { document, Event } = app.dom.window;
+  const primary = getAppElement("editor");
+  const secondary = getAppElement("secondary-editor");
+  app.click("split-note-btn");
+
+  primary.value = "Pending first note";
+  primary.dispatchEvent(new Event("input"));
+  secondary.value = "Pending second note";
+  secondary.dispatchEvent(new Event("input"));
+  primary.focus();
+  document.querySelector('.note-item[data-id="note-two"]').click();
+
+  assert.equal(document.getElementById("secondary-note-select").value, "note-one");
+  assert.equal(secondary.value, "Pending first note");
+  assert.equal(primary.value, "Pending second note");
+  secondary.value += " edited again";
+  secondary.dispatchEvent(new Event("input"));
+  await settle(450);
+  assert.deepEqual(app.read("scratchpad_notes").map(note => note.content), [
+    "Pending first note edited again", "Pending second note"
+  ]);
+});
+
+test("both panes derive and reset automatic titles using the same rules", async () => {
+  const app = await bootApp({ instance: 9, storage: {
+    scratchpad_notes: NOTES.map(note => ({ ...note, isTitleLocked: false }))
+  } });
+  const { document, Event } = app.dom.window;
+  app.click("split-note-btn");
+
+  for (const [editorId, titleId] of [["editor", "note-title"], ["secondary-editor", "secondary-note-title"]]) {
+    const editor = getAppElement(editorId);
+    const title = document.getElementById(titleId);
+    for (const [text, expected] of [
+      ["# A long heading to use as the title\nBody", "A long heading to use as the t"],
+      ["#hashtag", "#hashtag"],
+      ["", "Untitled Scratchpad"]
+    ]) {
+      editor.value = text;
+      editor.dispatchEvent(new Event("input"));
+      assert.equal(title.value, expected);
+    }
+    title.value = "Manual title";
+    title.dispatchEvent(new Event("input"));
+    editor.value = "Different first line";
+    editor.dispatchEvent(new Event("input"));
+    assert.equal(title.value, "Manual title");
+  }
+  await settle(450);
+  assert.ok(app.read("scratchpad_notes").every(note => note.title === "Manual title" && note.isTitleLocked));
+});
+
+test("edits in either pane leave the other pane's preview and count update scheduled", async () => {
+  const app = await bootApp({ instance: 10, globals: { marked }, storage: {
+    scratchpad_notes: NOTES, scratchpad_layout_mode: "split"
+  } });
+  const { document, Event } = app.dom.window;
+  const count = document.getElementById("word-char-count");
+  const secondaryPreview = document.getElementById("secondary-markdown-preview");
+  const primary = getAppElement("editor");
+  const secondary = getAppElement("secondary-editor");
+  app.click("split-note-btn");
+
+  primary.focus();
+  primary.value = "Four words left here";
+  primary.dispatchEvent(new Event("input"));
+  secondary.value = "**Changed right**";
+  secondary.dispatchEvent(new Event("input"));
+  await settle(180);
+  assert.match(count.textContent, /^4 words/);
+  assert.equal(secondaryPreview.querySelector("strong").textContent, "Changed right");
+
+  secondary.focus();
+  secondary.value = "**Three words here**";
+  secondary.dispatchEvent(new Event("input"));
+  primary.value = "One";
+  primary.dispatchEvent(new Event("input"));
+  await settle(180);
+  assert.match(count.textContent, /^3 words/);
+  assert.equal(secondaryPreview.querySelector("strong").textContent, "Three words here");
+  app.click("close-secondary-btn");
+  assert.equal(document.getElementById("markdown-preview").textContent.trim(), "One");
+  await settle(250);
+});
+
+test("selecting a newly restored note in an empty secondary pane clears the placeholder option", async () => {
+  const app = await bootApp({
+    instance: 11,
+    storage: {
+      scratchpad_notes: [NOTES[0]],
+      scratchpad_trash: [{ id: "trash-two", deletedAt: 3, note: NOTES[1] }]
+    },
+    handlers: { load_workspace_preference: () => null }
+  });
+  const { document, Event } = app.dom.window;
+  const secondarySelect = document.getElementById("secondary-note-select");
+  const secondaryEditor = getAppElement("secondary-editor");
+
+  app.click("split-note-btn");
+  assert.equal(secondarySelect.querySelector('option[value=""]')?.textContent, "No other scratchpad");
+
+  app.click("trash-btn");
+  document.querySelector('[data-trash-id="trash-two"]').click();
+  await settle();
+  assert.equal(secondarySelect.querySelector('option[value=""]')?.textContent, "Choose a scratchpad");
+
+  secondarySelect.value = "note-two";
+  secondarySelect.dispatchEvent(new Event("change", { bubbles: true }));
+  assert.equal(secondarySelect.querySelector('option[value=""]'), null);
+  assert.equal(secondarySelect.value, "note-two");
+  assert.equal(secondaryEditor.readOnly, false);
+  assert.equal(secondaryEditor.value, NOTES[1].content);
 });

@@ -314,7 +314,8 @@ let isExactMatchMode = false;
 let isRegexMode = false;
 let isReplaceOpen = false;
 const noteSaveDebounceTimers = new Map();
-let previewDebounceTimer = null;
+let primaryPreviewDebounceTimer = null;
+let secondaryPreviewDebounceTimer = null;
 let highlightRedrawTimer = null;
 let highlightSettledRedrawTimer = null;
 let highlightResizeObserver = null;
@@ -541,8 +542,7 @@ function applyNoteDeletion(note) {
   try {
     refreshTrashUi();
     renderNoteList(searchInput.value);
-    loadActiveNote();
-    syncSecondaryNoteUi(true);
+    loadActiveNote({ reloadSecondary: true });
   } catch (error) {
     console.error("Could not render note deletion", error);
   }
@@ -811,8 +811,7 @@ function createNote(title = "Untitled Scratchpad", content = "", folderId = unde
   
   const saved = saveNotesToStorage({ syncWorkspace: true });
   renderNoteList();
-  loadActiveNote();
-  syncSecondaryNoteUi(true);
+  loadActiveNote({ reloadSecondary: true });
   
   const activeItem = noteList.querySelector(`[data-id="${newNote.id}"]`);
   if (typeof activeItem?.scrollIntoView === "function") {
@@ -845,11 +844,12 @@ function deleteNote(id, event) {
   });
 }
 
-function loadActiveNote() {
-  refreshEditorAvailability();
+function loadActiveNote({ reloadSecondary = false } = {}) {
+  clearTimeout(primaryPreviewDebounceTimer);
   const activeNote = notes.find(n => n.id === activeNoteId);
   if (!activeNote) {
     clearEmptyCollectionUi();
+    syncSecondaryNoteUi(reloadSecondary);
     return;
   }
 
@@ -857,6 +857,7 @@ function loadActiveNote() {
 
   noteTitleInput.value = activeNote.title;
   primaryEditor.loadDocument(activeNote.content, { foldKey: noteFoldKey(activeNote), format: getNoteFormat(activeNote) });
+  syncSecondaryNoteUi(reloadSecondary);
   
   updateWordCharCount();
   updateMarkdownPreview();
@@ -878,7 +879,8 @@ function noteFoldKey(note) {
 }
 
 function clearEmptyCollectionUi() {
-  clearTimeout(previewDebounceTimer);
+  clearTimeout(primaryPreviewDebounceTimer);
+  clearTimeout(secondaryPreviewDebounceTimer);
   primaryEditorRenderScheduler.cancel();
   secondaryEditorRenderScheduler.cancel();
   cancelScheduledNoteComparison();
@@ -950,9 +952,7 @@ function createNoteListItem(note) {
         return;
       }
       if (isSplitNoteMode && activePane === "secondary") {
-        secondaryNoteId = note.id;
-        populateSecondaryNoteSelect();
-        loadSecondaryNote();
+        openNoteInSecondaryPane(note.id);
       } else {
         activeNoteId = note.id;
         renderNoteList(searchInput.value);
@@ -1112,8 +1112,7 @@ function createNoteListItem(note) {
         if (isCollectionMutationBlocked()) return;
 
         if (hasDragged && isOverSplitDropZone) {
-          openNoteInSecondaryPane(note.id);
-          showNotification(`Opened "${note.title}" side-by-side`);
+          if (openNoteInSecondaryPane(note.id)) showNotification(`Opened "${note.title}" side-by-side`);
         } else if (hasDragged && dropTarget) {
           if (dropPosition === "folder") {
             const sectionId = dropTarget.dataset.sectionId;
@@ -1760,6 +1759,16 @@ async function registerNativeAboutHandler() {
 // ----------------------------------------------------
 // UI Logic: Word counts, auto-saves, live previews
 // ----------------------------------------------------
+function updateAutomaticNoteTitle(note, titleInput) {
+  if (note.isTitleLocked) return;
+  const [firstLine] = note.content.trim().split("\n", 1);
+  const title = firstLine.replace(/^#+\s+/, "").trim().slice(0, 30) || "Untitled Scratchpad";
+  if (note.title === title) return;
+  note.title = titleInput.value = title;
+  const option = Array.from(secondaryNoteSelect.options).find(option => option.value === note.id);
+  if (option) option.textContent = title;
+}
+
 function handleEditorInput() {
   if (isCollectionMutationBlocked()) { loadActiveNote(); return; }
   const activeNote = notes.find(n => n.id === activeNoteId);
@@ -1776,19 +1785,7 @@ function handleEditorInput() {
     primaryEditorRenderScheduler.schedule();
   }
 
-  // Auto-rename the title from the first line until the user edits it manually.
-  if (!activeNote.isTitleLocked) {
-    const lines = primaryEditor.value.trim().split("\n");
-    let firstLine = lines[0] || "";
-    // Clean markdown headings out of title
-    firstLine = firstLine.replace(/^#+\s+/, "").trim();
-    
-    const newTitle = firstLine ? firstLine.substring(0, 30) : "Untitled Scratchpad";
-    if (activeNote.title !== newTitle) {
-      activeNote.title = newTitle;
-      noteTitleInput.value = newTitle;
-    }
-  }
+  updateAutomaticNoteTitle(activeNote, noteTitleInput);
 
   // Visual auto-save feedback
   triggerSavingState();
@@ -1799,10 +1796,10 @@ function handleEditorInput() {
   });
 
   // Live markdown compilation
-  clearTimeout(previewDebounceTimer);
-  previewDebounceTimer = setTimeout(() => {
+  clearTimeout(primaryPreviewDebounceTimer);
+  primaryPreviewDebounceTimer = setTimeout(() => {
     updateMarkdownPreview();
-    updateWordCharCount();
+    if (activePane === "primary") updateWordCharCountForText(primaryEditor);
   }, 150);
 }
 
@@ -1824,6 +1821,7 @@ function handleTitleInput() {
   
   scheduleNoteSave(activeNote.id, () => {
     renderNoteList(searchInput.value);
+    populateSecondaryNoteSelect();
   });
 }
 
@@ -1847,30 +1845,7 @@ function setSavedState() {
 }
 
 function updateWordCharCount() {
-  const text = primaryEditor.value;
-  const totalWords = text.trim() ? text.trim().split(/\s+/).filter(Boolean).length : 0;
-  const totalChars = text.length;
-  
-  // Always update global count on the left
-  wordCharCount.textContent = `${totalWords} word${totalWords !== 1 ? 's' : ''} • ${totalChars} character${totalChars !== 1 ? 's' : ''}`;
-  updateCursorPositionForText(primaryEditor);
-  updateFormatStatus();
-
-  const start = primaryEditor.selectionStart;
-  const end = primaryEditor.selectionEnd;
-  
-  if (start !== end && start !== undefined && end !== undefined) {
-    const selectedText = text.substring(start, end);
-    const selectedWords = selectedText.trim() ? selectedText.trim().split(/\s+/).filter(Boolean).length : 0;
-    const selectedChars = selectedText.length;
-    
-    // Show and update selection count on the right
-    selectionCount.textContent = `${selectedWords} word${selectedWords !== 1 ? 's' : ''} • ${selectedChars} character${selectedChars !== 1 ? 's' : ''} selected`;
-    selectionCount.style.display = "inline-block";
-  } else {
-    // Hide selection count on the right
-    selectionCount.style.display = "none";
-  }
+  updateWordCharCountForText(isSplitNoteMode && activePane === "secondary" ? secondaryEditor : primaryEditor);
 }
 
 function updateMarkdownPreview() {
@@ -2472,8 +2447,7 @@ async function collectionBackupAction(restoring) {
     secondaryNoteId = null;
     searchInput.value = "";
     renderNoteList();
-    loadActiveNote();
-    syncSecondaryNoteUi(true);
+    loadActiveNote({ reloadSecondary: true });
     refreshTrashUi();
     mcpCollectionId = window.crypto.randomUUID();
     cancelScheduledMcpSnapshotUpdates();
@@ -2490,8 +2464,7 @@ async function collectionBackupAction(restoring) {
       loadTrashFromLocalStorage();
       activeNoteId = notes[0]?.id ?? null;
       renderNoteList();
-      loadActiveNote();
-      syncSecondaryNoteUi(true);
+      loadActiveNote({ reloadSecondary: true });
       mcpCollectionId = window.crypto.randomUUID();
       cancelScheduledMcpSnapshotUpdates();
       await syncMcpSnapshot().catch(snapshotError => console.error("Could not publish recovered collection", snapshotError));
@@ -2571,8 +2544,7 @@ async function clearLocalCollectionAction() {
     secondaryNoteId = null;
     searchInput.value = "";
     renderNoteList();
-    loadActiveNote();
-    syncSecondaryNoteUi(true);
+    loadActiveNote({ reloadSecondary: true });
     refreshTrashUi();
     mcpCollectionId = window.crypto.randomUUID();
     cancelScheduledMcpSnapshotUpdates();
@@ -2985,10 +2957,7 @@ function attachEventListeners() {
   splitNoteBtn.addEventListener("click", () => toggleSplitNoteMode());
   compareNotesBtn.addEventListener("click", () => setCompareMode());
   closeSecondaryBtn.addEventListener("click", () => toggleSplitNoteMode(false));
-  secondaryNoteSelect.addEventListener("change", (e) => {
-    secondaryNoteId = e.target.value;
-    loadSecondaryNote();
-  });
+  secondaryNoteSelect.addEventListener("change", (e) => selectSecondaryNote(e.target.value));
   secondaryEditor.addEventListener("input", handleSecondaryEditorInput);
   secondaryEditor.addEventListener("keydown", event => { if (!secondaryEditor.readOnly) handleEditorTab(event, secondaryEditor); });
   secondaryEditor.addEventListener("keydown", event => { if (!secondaryEditor.readOnly) handleMarkdownAutocomplete(event, secondaryEditor); });
@@ -3500,14 +3469,14 @@ function refreshEditorAvailability() {
   appContainer.inert = isCollectionTransitionBusy();
   const locked = isCollectionMutationBlocked();
   const hasPrimaryNote = notes.some(note => note.id === activeNoteId);
-  const hasSecondaryNote = notes.some(note => note.id === secondaryNoteId);
+  const hasSecondaryNote = secondaryNoteId !== activeNoteId && notes.some(note => note.id === secondaryNoteId);
   primaryEditor.readOnly = noteTitleInput.readOnly = locked || !hasPrimaryNote;
   secondaryEditor.readOnly = secondaryNoteTitle.readOnly = locked || !hasSecondaryNote;
   primaryEditor.placeholder = hasPrimaryNote ? "Type something here... Supports Markdown formatting."
     : "Create or select a note to start writing.";
   noteTitleInput.placeholder = hasPrimaryNote ? "Untitled Scratchpad" : "No note selected";
   secondaryEditor.placeholder = hasSecondaryNote ? "Type something here... Supports Markdown formatting."
-    : "Create or select a note to start writing.";
+    : "Choose a different scratchpad to use this pane.";
   secondaryNoteTitle.placeholder = hasSecondaryNote ? "Untitled Scratchpad" : "No note selected";
   document.getElementById("empty-collection-prompt").hidden = hasPrimaryNote || isLocalRecoveryBlocked();
 }
@@ -3594,8 +3563,7 @@ async function recoverLocalCollection(replace = false) {
       loadTrashFromLocalStorage();
       renderNoteList();
       activeNoteId = notes[0]?.id ?? null;
-      loadActiveNote();
-      syncSecondaryNoteUi(true);
+      loadActiveNote({ reloadSecondary: true });
       mcpCollectionId = window.crypto.randomUUID();
       cancelScheduledMcpSnapshotUpdates();
       await syncMcpSnapshot().catch(error => console.error("Could not publish recovered collection", error));
@@ -3632,8 +3600,7 @@ async function recoverLocalCollection(replace = false) {
         initializedSaved = await createNote(WELCOME_NOTE_TITLE, WELCOME_NOTE_CONTENT);
       }
       renderNoteList(searchInput.value);
-      loadActiveNote();
-      syncSecondaryNoteUi(true);
+      loadActiveNote({ reloadSecondary: true });
       refreshLocalRecoveryUi();
       if (!localCollection.blocked()) {
         if (trashLoadError || !initializedSaved) setSaveFailedState();
@@ -3865,8 +3832,7 @@ async function connectDatabaseImpl() {
   updateDbUiState(true);
   activeNoteId = notes[0]?.id ?? null;
   renderNoteList();
-  loadActiveNote();
-  syncSecondaryNoteUi(true);
+  loadActiveNote({ reloadSecondary: true });
   scheduleMcpSnapshotUpdate();
 
   showNotification(preferenceSaved
@@ -3902,8 +3868,7 @@ async function disconnectDatabaseImpl() {
   activeNoteId = notes[0]?.id ?? null;
   primaryEditor.value = noteTitleInput.value = "";
   renderNoteList();
-  loadActiveNote();
-  syncSecondaryNoteUi(true);
+  loadActiveNote({ reloadSecondary: true });
   scheduleMcpSnapshotUpdate();
   
   updateDbUiState(false);
@@ -4799,8 +4764,7 @@ function syncCompareControl() {
   compareNotesCount.hidden = !isCompareMode;
 
   if (!available) {
-    const sameNote = isSplitNoteMode && activeNoteId === secondaryNoteId;
-    const reason = sameNote
+    const reason = isSplitNoteMode && !secondaryNoteId
       ? "Choose a different note to compare"
       : "Note comparison is unavailable";
     compareNotesBtn.title = reason;
@@ -4931,14 +4895,7 @@ function toggleSplitNoteMode(forceState) {
     splitNoteBtn.classList.add("active");
     compareNotesBtn.hidden = false;
     
-    // Choose secondary note (different from activeNoteId if possible)
-    if (!secondaryNoteId || secondaryNoteId === activeNoteId) {
-      const otherNote = notes.find(n => n.id !== activeNoteId);
-      secondaryNoteId = otherNote ? otherNote.id : activeNoteId;
-    }
-    
-    populateSecondaryNoteSelect();
-    loadSecondaryNote();
+    syncSecondaryNoteUi(true);
     showNotification("Dual-Note Split View enabled");
   } else {
     setCompareMode(false);
@@ -4949,36 +4906,55 @@ function toggleSplitNoteMode(forceState) {
     secondaryPaneWrapper.style.display = "none";
     splitNoteBtn.classList.remove("active");
     compareNotesBtn.hidden = true;
-    activePane = "primary";
+    clearTimeout(secondaryPreviewDebounceTimer);
+    setActivePane("primary");
+    updateMarkdownPreview();
     primaryEditor.focus();
   }
 
   scheduleFindHighlightRedraw(220);
 }
 
-function openNoteInSecondaryPane(noteId) {
-  if (!noteId) return;
+function selectSecondaryNote(noteId) {
+  if (noteId === activeNoteId || !notes.some(note => note.id === noteId)) {
+    secondaryNoteSelect.value = secondaryNoteId ?? "";
+    return false;
+  }
+  if (noteId === secondaryNoteId) return true;
   secondaryNoteId = noteId;
-  if (!isSplitNoteMode) {
-    toggleSplitNoteMode(true);
-  } else {
+  if (isSplitNoteMode) {
     populateSecondaryNoteSelect();
     loadSecondaryNote();
   }
-  activePane = "secondary";
+  return true;
+}
+
+function openNoteInSecondaryPane(noteId) {
+  if (!selectSecondaryNote(noteId)) {
+    showNotification("Choose a different scratchpad to open side-by-side");
+    return false;
+  }
+  if (!isSplitNoteMode) toggleSplitNoteMode(true);
   setActivePane("secondary");
   secondaryEditor.focus();
+  return true;
 }
 
 function populateSecondaryNoteSelect() {
   secondaryNoteSelect.innerHTML = "";
+  if (secondaryNoteId === null) {
+    const placeholder = document.createElement("option");
+    placeholder.value = "";
+    placeholder.textContent = notes.some(note => note.id !== activeNoteId) ? "Choose a scratchpad" : "No other scratchpad";
+    placeholder.disabled = placeholder.selected = true;
+    secondaryNoteSelect.appendChild(placeholder);
+  }
   const appendOption = (note, parent = secondaryNoteSelect) => {
     const opt = document.createElement("option");
     opt.value = note.id;
     opt.textContent = note.title || "Untitled Scratchpad";
-    if (note.id === secondaryNoteId) {
-      opt.selected = true;
-    }
+    opt.disabled = note.id === activeNoteId;
+    opt.selected = note.id === secondaryNoteId;
     parent.appendChild(opt);
   };
 
@@ -5005,41 +4981,38 @@ function populateSecondaryNoteSelect() {
 }
 
 function syncSecondaryNoteUi(reload = false) {
-  if (!notes.some((note) => note.id === secondaryNoteId)) {
-    const alternative = notes.find((note) => note.id !== activeNoteId) || notes[0];
-    secondaryNoteId = alternative?.id || null;
+  const previous = secondaryNoteId;
+  if (secondaryNoteId === activeNoteId || !notes.some(note => note.id === secondaryNoteId)) {
+    secondaryNoteId = notes.find(note => note.id !== activeNoteId)?.id ?? null;
   }
   populateSecondaryNoteSelect();
-  refreshEditorAvailability();
-  if (reload && isSplitNoteMode && secondaryNoteId) loadSecondaryNote();
+  if (isSplitNoteMode && (reload || previous !== secondaryNoteId)) loadSecondaryNote();
+  else refreshEditorAvailability();
 }
 
 function loadSecondaryNote() {
+  clearTimeout(secondaryPreviewDebounceTimer);
   refreshEditorAvailability();
+  cancelScheduledNoteComparison();
   const note = notes.find(n => n.id === secondaryNoteId);
-  updateFormatStatus();
-  if (!note) {
+  if (note) {
+    secondaryNoteTitle.value = note.title;
+    secondaryEditor.loadDocument(note.content, { foldKey: noteFoldKey(note), format: getNoteFormat(note) });
+    updateSecondaryMarkdownPreview();
+  } else {
     secondaryEditor.value = secondaryNoteTitle.value = "";
     secondaryMarkdownPreview.replaceChildren();
-    return;
   }
 
-  cancelScheduledNoteComparison();
-
-  secondaryNoteTitle.value = note.title;
-  secondaryEditor.loadDocument(note.content, { foldKey: noteFoldKey(note), format: getNoteFormat(note) });
-
+  secondaryNoteSelect.value = note?.id ?? "";
   const compareStopped = syncCompareControl();
   updateSecondaryEditor();
   if (compareStopped) renderPrimaryEditor();
-  updateSecondaryMarkdownPreview();
-  if (secondaryNoteSelect.value !== note.id) {
-    secondaryNoteSelect.value = note.id;
-  }
+  updateWordCharCount();
 }
 
 function handleSecondaryEditorInput() {
-  if (isCollectionMutationBlocked()) { loadSecondaryNote(); return; }
+  if (!isSplitNoteMode || secondaryNoteId === activeNoteId || isCollectionMutationBlocked()) { loadSecondaryNote(); return; }
   const note = notes.find(n => n.id === secondaryNoteId);
   if (!note) { loadSecondaryNote(); return; }
 
@@ -5050,18 +5023,7 @@ function handleSecondaryEditorInput() {
   scheduleNoteComparisonRefresh();
   secondaryEditorRenderScheduler.schedule();
 
-  // Auto-rename if not locked
-  if (!note.isTitleLocked) {
-    const firstLine = note.content.trim().split("\n")[0];
-    if (firstLine && firstLine.length > 0) {
-      const cleanTitle = firstLine.replace(/^#+\s*/, "").trim().substring(0, 40);
-      if (cleanTitle) {
-        note.title = cleanTitle;
-        secondaryNoteTitle.value = cleanTitle;
-        populateSecondaryNoteSelect();
-      }
-    }
-  }
+  updateAutomaticNoteTitle(note, secondaryNoteTitle);
 
   triggerSavingState();
 
@@ -5069,8 +5031,8 @@ function handleSecondaryEditorInput() {
     renderNoteList(searchInput.value);
   });
 
-  clearTimeout(previewDebounceTimer);
-  previewDebounceTimer = setTimeout(() => {
+  clearTimeout(secondaryPreviewDebounceTimer);
+  secondaryPreviewDebounceTimer = setTimeout(() => {
     updateSecondaryMarkdownPreview();
     if (activePane === "secondary") {
       updateWordCharCountForText(secondaryEditor);
@@ -5079,7 +5041,7 @@ function handleSecondaryEditorInput() {
 }
 
 function handleSecondaryTitleInput() {
-  if (isCollectionMutationBlocked()) { loadSecondaryNote(); return; }
+  if (!isSplitNoteMode || secondaryNoteId === activeNoteId || isCollectionMutationBlocked()) { loadSecondaryNote(); return; }
   const note = notes.find(n => n.id === secondaryNoteId);
   if (!note) { loadSecondaryNote(); return; }
 
