@@ -322,6 +322,10 @@ let highlightResizeObserver = null;
 let nativeWindowResizeUnlisten = null;
 let nativeAboutUnlisten = null;
 let dbSaveQueue = Promise.resolve();
+const dirtyWorkspaceNotes = new Map();
+let workspaceEditGeneration = 0;
+let collectionSyncDirty = 0;
+let workspaceSaveFailed = false;
 let isClosing = false;
 let localMirrorFailureNotified = false;
 let notificationSequence = 0;
@@ -357,6 +361,24 @@ function enqueueWorkspaceOperation(operation) {
   return result;
 }
 
+function markWorkspaceNoteDirty(noteId) {
+  if (activeDbPath) dirtyWorkspaceNotes.set(noteId, ++workspaceEditGeneration);
+}
+
+function markWorkspaceCollectionDirty() {
+  if (activeDbPath) collectionSyncDirty = ++workspaceEditGeneration;
+}
+
+function hasDirtyWorkspaceState() {
+  return dirtyWorkspaceNotes.size > 0 || collectionSyncDirty !== 0;
+}
+
+function resetWorkspaceSaveTracking() {
+  dirtyWorkspaceNotes.clear();
+  collectionSyncDirty = 0;
+  workspaceSaveFailed = false;
+}
+
 const mcpWriter = createMcpWriter({
   state: () => ({
     permissions: Object.fromEntries(Object.entries(mcpPermissions).map(([tool, allowed]) => [tool, isMcpEnabled && allowed])),
@@ -371,6 +393,7 @@ const mcpWriter = createMcpWriter({
   deletionSaved: () => { if (noteSaveDebounceTimers.size === 0) setSavedState(); },
   applyNoteChange: (note, operation) => {
     notes = notes.map(existing => existing.id === note.id ? note : existing);
+    markWorkspaceNoteDirty(note.id);
     triggerSavingState();
     scheduleMcpNoteUpdate(note.id);
     try {
@@ -403,6 +426,7 @@ const mcpWriter = createMcpWriter({
   },
   applyFolderChange: folder => {
     folders = folders.map(existing => existing.id === folder.id ? folder : existing);
+    markWorkspaceCollectionDirty();
     triggerSavingState();
     scheduleMcpSnapshotUpdate();
     try {
@@ -458,11 +482,30 @@ const mcpWriter = createMcpWriter({
   refresh: () => syncMcpSnapshot()
 });
 async function persistWorkspace(candidate) {
-  await invoke("save_workspace_db", {
-    dbPath: candidate.dbPath, notes: candidate.notes.map(note => ({ ...note })),
-    folders: candidate.folders.map(folder => ({ ...folder })), trash: structuredClone(candidate.trash)
-  });
+  // The queue serializes writes, but users can still edit while the native
+  // write is in flight. Clear only changes included in this snapshot.
+  const generation = workspaceEditGeneration;
+  try {
+    await invoke("save_workspace_db", {
+      dbPath: candidate.dbPath, notes: candidate.notes.map(note => ({ ...note })),
+      folders: candidate.folders.map(folder => ({ ...folder })), trash: structuredClone(candidate.trash)
+    });
+  } catch (error) {
+    // A failed candidate that was never applied (for example a new MCP note)
+    // only leaves unsaved changes if the live workspace was already dirty.
+    if (hasDirtyWorkspaceState()) {
+      workspaceSaveFailed = true;
+      setSaveFailedState();
+    }
+    throw error;
+  }
+  for (const [noteId, editedAt] of dirtyWorkspaceNotes) {
+    if (editedAt <= generation) dirtyWorkspaceNotes.delete(noteId);
+  }
+  if (collectionSyncDirty <= generation) collectionSyncDirty = 0;
+  workspaceSaveFailed = false;
   trashNeedsSave = false;
+  setSavedState();
 }
 
 const trashUi = createTrashUi({
@@ -530,6 +573,7 @@ function applyNoteDeletion(note) {
     folderName: folders.find(folder => folder.id === note.folderId)?.name ?? null };
   trash = [...trash, entry];
   trashNeedsSave = true;
+  markWorkspaceCollectionDirty();
   notes = notes.filter(existing => existing.id !== note.id);
   clearTimeout(noteSaveDebounceTimers.get(note.id));
   noteSaveDebounceTimers.delete(note.id);
@@ -555,6 +599,7 @@ function applyFolderDeletion(folder) {
   if (notes.some(note => note.folderId === folder.id)) throw new Error("Folder is not empty; move its notes before deleting it");
   folders = folders.filter(existing => existing.id !== folder.id);
   collapsedFolderIds.delete(folder.id);
+  markWorkspaceCollectionDirty();
   triggerSavingState();
   try {
     persistCollapsedFolders();
@@ -1508,25 +1553,35 @@ function saveNotesToStorage({ noteId = activeNoteId, syncWorkspace = false } = {
 
   if (activeDbPath) {
     const dbPath = activeDbPath;
-    const workspaceSave = enqueueWorkspaceOperation(async () => {
-      if (activeDbPath !== dbPath) return true;
-      // Capture at execution time: a preceding MCP creation may have committed
-      // since this save was queued. Stale full snapshots could erase it.
-      if (syncWorkspace || trashNeedsSave) {
-        await persistWorkspace({ dbPath, notes, folders, trash });
-      } else {
+    const collectionId = mcpCollectionId;
+    if (syncWorkspace) {
+      markWorkspaceCollectionDirty();
+      triggerSavingState({ preserveNotification: true });
+    }
+    return enqueueWorkspaceOperation(async () => {
+      if (activeDbPath !== dbPath || mcpCollectionId !== collectionId) return true;
+      try {
+        // Decide at execution time. An earlier write may have failed after we
+        // queued this save, or already committed the edit in a full snapshot.
+        if (syncWorkspace || collectionSyncDirty || workspaceSaveFailed || trashNeedsSave) {
+          await persistWorkspace({ dbPath, notes, folders, trash });
+          return true;
+        }
+        const generation = dirtyWorkspaceNotes.get(noteId);
         const sortOrder = notes.findIndex(note => note.id === noteId);
-        if (sortOrder === -1) return true;
-        await invoke("save_note_db", { dbPath, note: { ...notes[sortOrder] }, sortOrder });
+        if (generation !== undefined && sortOrder !== -1) {
+          await invoke("save_note_db", { dbPath, note: { ...notes[sortOrder] }, sortOrder });
+          if (dirtyWorkspaceNotes.get(noteId) === generation) dirtyWorkspaceNotes.delete(noteId);
+        }
+        setSavedState();
+        return true;
+      } catch (err) {
+        workspaceSaveFailed = true;
+        console.error("Failed to save workspace to SQLite DB", err);
+        setSaveFailedState();
+        return false;
       }
-      return true;
-    }).catch(err => {
-      console.error("Failed to save workspace to SQLite DB", err);
-      setSaveFailedState();
-      return false;
     });
-
-    return workspaceSave;
   }
 
   const localResult = persistLocalCollection();
@@ -1555,11 +1610,14 @@ function persistLocalCollection() {
 }
 
 function scheduleNoteSave(noteId, afterSave) {
+  markWorkspaceNoteDirty(noteId);
   clearTimeout(noteSaveDebounceTimers.get(noteId));
   const timer = setTimeout(() => {
     noteSaveDebounceTimers.delete(noteId);
+    const workspaceSave = Boolean(activeDbPath);
     const saveResult = saveNotesToStorage({ noteId });
     if (afterSave) afterSave();
+    if (workspaceSave) return;
     saveResult.then((saved) => {
       if (noteSaveDebounceTimers.size > 0) return;
       if (saved) {
@@ -1573,9 +1631,7 @@ function scheduleNoteSave(noteId, afterSave) {
 }
 
 function setSaveFailedState() {
-  saveStatus.textContent = "Save failed";
-  saveStatus.title = "Scratchpad could not persist the latest changes";
-  saveStatus.classList.add("unsaved");
+  setSaveStatus("Save failed", "Scratchpad could not persist the latest changes", true);
 }
 
 // Asked only after a flush has failed, so a save that keeps failing cannot
@@ -1829,23 +1885,31 @@ function handleTitleInput() {
   });
 }
 
-function triggerSavingState() {
-  saveStatus.textContent = "Saving...";
-  saveStatus.title = "Scratchpad is saving the latest changes";
-  saveStatus.classList.add("unsaved");
+function setSaveStatus(textContent, title, unsaved, { preserveNotification = false } = {}) {
+  if (preserveNotification && activeNotification?.message === saveStatus.textContent) {
+    activeNotification.restoreState = { textContent, title, className: unsaved ? "unsaved" : "" };
+    return;
+  }
+  saveStatus.textContent = textContent;
+  saveStatus.title = title;
+  saveStatus.classList.toggle("unsaved", unsaved);
+}
+
+function triggerSavingState(options) {
+  setSaveStatus("Saving...", "Scratchpad is saving the latest changes", true, options);
 }
 
 function setSavedState() {
   if (isLocalRecoveryBlocked()) { setRecoveryRequiredState(); return; }
   if (activeDbPath) {
+    if (workspaceSaveFailed) { setSaveFailedState(); return; }
+    const options = { preserveNotification: true };
+    if (hasDirtyWorkspaceState()) { triggerSavingState(options); return; }
     const fileName = activeDbPath.split(/[/\\]/).pop();
-    saveStatus.textContent = `Saved (${fileName})`;
-    saveStatus.title = `Workspace: ${activeDbPath}`;
+    setSaveStatus(`Saved (${fileName})`, `Workspace: ${activeDbPath}`, false, options);
   } else {
-    saveStatus.textContent = "Saved";
-    saveStatus.title = "Saved to local webview storage";
+    setSaveStatus("Saved", "Saved to local webview storage", false);
   }
-  saveStatus.classList.remove("unsaved");
 }
 
 function updateWordCharCount() {
@@ -3802,6 +3866,7 @@ async function connectDatabaseImpl() {
   }
 
   activeDbPath = path;
+  resetWorkspaceSaveTracking();
   notes = nextNotes;
   folders = nextFolders;
   trash = workspaceTrash;
@@ -3838,6 +3903,7 @@ async function disconnectDatabaseImpl() {
   }
 
   activeDbPath = null;
+  resetWorkspaceSaveTracking();
   localStorage.removeItem("scratchpad_active_db");
 
   // The local-only collection was never written over while the workspace was
