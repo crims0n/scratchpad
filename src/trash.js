@@ -1,20 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { LOCAL_NOTES_KEY } from "./storage.js";
+import { LOCAL_NOTES_KEY, LOCAL_TRASH_KEY, readTrash } from "./storage.js";
 import { validFolderId } from "./folders.js";
 
-export const LOCAL_TRASH_KEY = "scratchpad_trash";
-
-// Fail closed on unreadable recovery data: never overwrite it with an empty list.
-export function readTrash(raw) {
-  const entries = JSON.parse(raw || "[]");
-  if (!Array.isArray(entries) || entries.some(entry => !entry || typeof entry.id !== "string" || !entry.id.trim()
-    || !entry.note || typeof entry.note.id !== "string" || typeof entry.note.content !== "string"
-    || typeof entry.note.title !== "string" || !Number.isFinite(entry.note.updatedAt) || !Number.isFinite(entry.deletedAt))
-    || new Set(entries.map(entry => entry.id)).size !== entries.length) {
-    throw new Error("Trash data is unreadable");
-  }
-  return entries;
-}
+export { LOCAL_TRASH_KEY, readTrash };
 
 export function trashSummary(entry) {
   return { id: entry.id, noteId: entry.note.id, title: entry.note.title,

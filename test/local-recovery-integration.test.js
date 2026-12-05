@@ -144,6 +144,60 @@ test("explicit replacement keeps trash, archives raw data across launches, and r
   dispose(next);
 });
 
+test("corrupt trash locks local edits and can be exported and replaced without changing readable data", async () => {
+  const rawTrash = JSON.stringify([deleted]).slice(0, -1);
+  const app = await boot({ storage: { scratchpad_notes: [note], scratchpad_folders: folders, scratchpad_trash: rawTrash } });
+  const { document, Event } = app.dom.window;
+  const editor = getAppElement("editor");
+  const originalNotes = app.storage.getItem("scratchpad_notes");
+  const originalFolders = app.storage.getItem("scratchpad_folders");
+  assert.match(document.getElementById("local-recovery-message").textContent, /trash/);
+  assert.equal(document.getElementById("save-status").textContent, "Recovery required");
+  assert.equal(editor.value, note.content);
+  assert.equal(editor.readOnly, true);
+
+  await app.type("Must not be written while recovery is required");
+  app.dom.window.dispatchEvent(new Event("pagehide"));
+  assert.equal(app.storage.getItem("scratchpad_notes"), originalNotes);
+  assert.equal(app.storage.getItem("scratchpad_trash"), rawTrash);
+  app.click("trash-btn");
+  assert.match(document.getElementById("trash-status").textContent, /needs recovery/);
+  app.click("close-trash-btn");
+
+  app.click("local-recovery-export-btn");
+  await app.settle();
+  const exported = JSON.parse(app.invocations.findLast(call => call.command === "save_recovery_file_native").args.content);
+  assert.equal(exported.current.values.scratchpad_trash, rawTrash);
+  assert.ok(exported.current.errors.scratchpad_trash);
+
+  app.click("local-recovery-replace-btn");
+  app.click("local-recovery-confirm-btn");
+  await app.settle();
+  assert.equal(JSON.parse(app.recoveryCopies[0]).values.scratchpad_trash, rawTrash);
+  assert.equal(app.storage.getItem("scratchpad_trash"), "[]");
+  assert.equal(app.storage.getItem("scratchpad_notes"), originalNotes);
+  assert.equal(app.storage.getItem("scratchpad_folders"), originalFolders);
+  assert.equal(editor.readOnly, false);
+  await app.type("Saved after trash recovery");
+  assert.equal(app.read("scratchpad_notes")[0].content, "Saved after trash recovery");
+  dispose(app);
+});
+
+test("retrying local recovery reloads repaired trash and restores editing", async () => {
+  const app = await boot({ storage: { scratchpad_notes: [note], scratchpad_folders: folders, scratchpad_trash: "{" } });
+  assert.equal(getAppElement("editor").readOnly, true);
+  app.storage.setItem("scratchpad_trash", JSON.stringify([deleted]));
+  app.click("local-recovery-retry-btn");
+  await app.settle();
+  assert.equal(getAppElement("editor").readOnly, false);
+  assert.equal(app.recoveryCopies.length, 0);
+  app.click("trash-btn");
+  assert.ok(app.dom.window.document.querySelector(`[data-trash-id="${deleted.id}"]`));
+  assert.deepEqual(app.read("scratchpad_trash"), [deleted]);
+  app.click("close-trash-btn");
+  dispose(app);
+});
+
 test("invalid parsed note shapes and records are preserved on a second launch", async () => {
   for (const original of ["{}", "null", "[null]", JSON.stringify([{ ...note, content: null }])]) {
     const app = await boot({ storage: { scratchpad_notes: original } });

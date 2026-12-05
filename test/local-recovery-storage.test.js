@@ -2,12 +2,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { JSDOM } from "jsdom";
-import { createLocalCollectionStorage, parseLocalNotes, parseLocalFolders,
-  LOCAL_NOTES_KEY, LOCAL_FOLDERS_KEY, LOCAL_RECOVERY_KEY } from "../src/storage.js";
+import { createLocalCollectionStorage, parseLocalNotes, parseLocalFolders, readTrash,
+  LOCAL_NOTES_KEY, LOCAL_FOLDERS_KEY, LOCAL_TRASH_KEY, LOCAL_RECOVERY_KEY } from "../src/storage.js";
 import { persistNotesAndTrashLocally, emptyTrashLocally } from "../src/trash.js";
 
 const note = { id: "n", title: "Kept", content: "valuable text", updatedAt: 1, folderId: "work" };
 const folders = [{ id: "work", name: "Work" }];
+const trash = [{ id: "t", note: { ...note, id: "deleted" }, deletedAt: 2 }];
 function memory(values = {}) {
   const data = new Map(Object.entries(values));
   return { data, getItem: key => data.get(key) ?? null, setItem: (key, value) => data.set(key, value),
@@ -27,6 +28,9 @@ test("strict local readers accept empty collections and legacy optional fields",
   assert.deepEqual(parseLocalFolders(null), []);
   assert.deepEqual(parseLocalFolders("[]"), []);
   assert.deepEqual(parseLocalFolders(JSON.stringify(folders)), folders);
+  assert.deepEqual(readTrash(null), []);
+  assert.deepEqual(readTrash(JSON.stringify(trash)), trash);
+  assert.throws(() => readTrash(""));
 });
 
 test("invalid JSON, collection shapes, records, duplicate IDs, and metadata fail closed", () => {
@@ -45,9 +49,9 @@ test("invalid JSON, collection shapes, records, duplicate IDs, and metadata fail
 });
 
 test("one unreadable key locks all collection persistence, including trash purge", async () => {
-  for (const badKey of [LOCAL_NOTES_KEY, LOCAL_FOLDERS_KEY]) {
+  for (const badKey of [LOCAL_NOTES_KEY, LOCAL_FOLDERS_KEY, LOCAL_TRASH_KEY]) {
     const disk = memory({ [LOCAL_NOTES_KEY]: JSON.stringify([note]), [LOCAL_FOLDERS_KEY]: JSON.stringify(folders),
-      scratchpad_trash: "[]", [badKey]: "{ recoverable fragment" });
+      [LOCAL_TRASH_KEY]: "[]", [badKey]: "{ recoverable fragment" });
     const before = new Map(disk.data);
     const local = createLocalCollectionStorage(disk);
     assert.throws(() => local.storage.setItem(LOCAL_NOTES_KEY, "[]"));
@@ -64,26 +68,33 @@ test("one unreadable key locks all collection persistence, including trash purge
 });
 
 test("read failures block replacement and permit a later explicit retry", async () => {
-  const disk = memory({ [LOCAL_NOTES_KEY]: JSON.stringify([note]) });
-  let fail = true;
-  const local = createLocalCollectionStorage({ ...disk, getItem: key => {
-    if (key === LOCAL_NOTES_KEY && fail) throw new Error("Storage unavailable");
-    return disk.getItem(key);
-  } });
-  assert.doesNotThrow(() => local.load());
-  assert.equal(local.blocked(), true);
-  assert.deepEqual(JSON.parse(await local.recoveryData()).current.unreadableKeys, [LOCAL_NOTES_KEY]);
-  await assert.rejects(local.replaceUnreadable(), /retry reading/);
-  fail = false;
-  assert.deepEqual(local.load().notes, [note]);
-  assert.equal(local.blocked(), false);
-  assert.equal(disk.getItem(LOCAL_NOTES_KEY), JSON.stringify([note]));
+  for (const unreadableKey of [LOCAL_NOTES_KEY, LOCAL_TRASH_KEY]) {
+    const disk = memory({ [LOCAL_NOTES_KEY]: JSON.stringify([note]), [LOCAL_TRASH_KEY]: JSON.stringify(trash) });
+    let fail = true;
+    const local = createLocalCollectionStorage({ ...disk, getItem: key => {
+      if (key === unreadableKey && fail) throw new Error("Storage unavailable");
+      return disk.getItem(key);
+    } });
+    assert.doesNotThrow(() => local.load());
+    assert.equal(local.blocked(), true);
+    const exported = JSON.parse(await local.recoveryData()).current;
+    assert.deepEqual(exported.unreadableKeys, [unreadableKey]);
+    assert.equal(Object.hasOwn(exported.values, unreadableKey), false);
+    await assert.rejects(local.replaceUnreadable(), /retry reading/);
+    fail = false;
+    const loaded = local.load();
+    assert.deepEqual(loaded.notes, [note]);
+    assert.deepEqual(loaded.trash, trash);
+    assert.equal(local.blocked(), false);
+    assert.equal(disk.getItem(LOCAL_NOTES_KEY), JSON.stringify([note]));
+    assert.equal(disk.getItem(LOCAL_TRASH_KEY), JSON.stringify(trash));
+  }
 });
 
 test("replacement archives originals first and preserves readable data and trash", async () => {
   const raw = "[{ truncated but valuable";
   const disk = memory({ [LOCAL_NOTES_KEY]: JSON.stringify([note]), [LOCAL_FOLDERS_KEY]: raw,
-    scratchpad_trash: "{ original trash", [LOCAL_RECOVERY_KEY]: "previous preserved copy" });
+    [LOCAL_TRASH_KEY]: JSON.stringify(trash), [LOCAL_RECOVERY_KEY]: "previous preserved copy" });
   const archive = nativeArchive();
   const local = createLocalCollectionStorage(disk, archive);
   local.load();
@@ -91,7 +102,7 @@ test("replacement archives originals first and preserves readable data and trash
   assert.equal(local.blocked(), false);
   assert.equal(disk.getItem(LOCAL_NOTES_KEY), JSON.stringify([note]));
   assert.equal(disk.getItem(LOCAL_FOLDERS_KEY), "[]");
-  assert.equal(disk.getItem("scratchpad_trash"), "{ original trash");
+  assert.equal(disk.getItem(LOCAL_TRASH_KEY), JSON.stringify(trash));
   const archived = JSON.parse(archive.copies[0]);
   assert.equal(archived.values[LOCAL_FOLDERS_KEY], raw);
   assert.equal(archived.legacyRecovery, "previous preserved copy");
@@ -171,9 +182,9 @@ test("quota-bound sources recover without storing archives or pointers in localS
   dom.window.close();
 });
 
-test("replacement rechecks source and collection context after asynchronous archiving", async () => {
-  for (const changeContext of [false, true]) {
-    const disk = memory({ [LOCAL_NOTES_KEY]: "{ original" });
+test("replacement rechecks notes, trash, and collection context after asynchronous archiving", async () => {
+  for (const changedKey of [LOCAL_NOTES_KEY, LOCAL_TRASH_KEY, null]) {
+    const disk = memory({ [LOCAL_NOTES_KEY]: "{ original", [LOCAL_TRASH_KEY]: "{ original trash" });
     const archive = nativeArchive();
     let release;
     const pending = new Promise(resolve => { release = resolve; });
@@ -182,14 +193,16 @@ test("replacement rechecks source and collection context after asynchronous arch
       return archive.saveCopy(content);
     } });
     local.load();
-    let changed = false;
-    const replacing = local.replaceUnreadable(() => { if (changed) throw new Error("Collection changed"); });
-    if (changeContext) changed = true;
-    else disk.setItem(LOCAL_NOTES_KEY, JSON.stringify([note]));
+    let contextChanged = false;
+    const replacing = local.replaceUnreadable(() => { if (contextChanged) throw new Error("Collection changed"); });
+    if (changedKey) disk.setItem(changedKey, "[]");
+    else contextChanged = true;
     release();
     await assert.rejects(replacing, /changed/);
-    assert.equal(disk.getItem(LOCAL_NOTES_KEY), changeContext ? "{ original" : JSON.stringify([note]));
+    assert.equal(disk.getItem(LOCAL_NOTES_KEY), changedKey === LOCAL_NOTES_KEY ? "[]" : "{ original");
+    assert.equal(disk.getItem(LOCAL_TRASH_KEY), changedKey === LOCAL_TRASH_KEY ? "[]" : "{ original trash");
     assert.equal(JSON.parse(archive.copies[0]).values[LOCAL_NOTES_KEY], "{ original");
+    assert.equal(JSON.parse(archive.copies[0]).values[LOCAL_TRASH_KEY], "{ original trash");
   }
 });
 
