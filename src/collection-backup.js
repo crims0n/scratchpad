@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { LOCAL_NOTES_KEY, LOCAL_FOLDERS_KEY, parseLocalNotes, parseLocalFolders } from "./storage.js";
-import { LOCAL_TRASH_KEY, readTrash } from "./trash.js";
+import { LOCAL_NOTES_KEY, LOCAL_FOLDERS_KEY, LOCAL_TRASH_KEY, parseLocalNotes, parseLocalFolders, readTrash } from "./storage.js";
 
 export const COLLECTION_KEYS = [LOCAL_NOTES_KEY, LOCAL_FOLDERS_KEY, LOCAL_TRASH_KEY];
 const object = value => value !== null && typeof value === "object" && !Array.isArray(value);

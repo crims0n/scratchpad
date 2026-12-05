@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import assert from "node:assert/strict";
 import test from "node:test";
-import { bootApp, settle } from "./helpers/app-harness.js";
+import { bootApp, getAppElement, settle } from "./helpers/app-harness.js";
 
 const note = { id: "n", title: "Keep this", content: "Full body 📝", updatedAt: 1, isTitleLocked: true, isPinned: true, folderId: "f" };
 const folders = [{ id: "f", name: "Work" }];
@@ -116,4 +116,65 @@ test("trash UI and MCP deletions support recovery, workspace isolation, retries,
   assert.deepEqual(app.read("scratchpad_trash"), localTrash, "emptying workspace trash leaves local trash untouched");
   assert.deepEqual(snapshot().trash, []);
   assert.equal((await send("empty_trash", { collectionId: snapshot().collectionId, requestId: "agent-purge" })).ok, false);
+});
+
+test("editing and page-exit saves leave unchanged trash untouched", async () => {
+  const deleted = { id: "deleted", note: { ...note, id: "old" }, deletedAt: 2 };
+  const app = await bootApp({ instance: 2, storage: {
+    scratchpad_notes: [note], scratchpad_folders: folders, scratchpad_trash: [deleted]
+  } });
+  const { Event, Storage } = app.dom.window;
+  const originalRead = Storage.prototype.getItem;
+  const originalWrite = Storage.prototype.setItem;
+  const trashAccess = [];
+  Storage.prototype.getItem = function(key) {
+    if (key === "scratchpad_trash") trashAccess.push("read");
+    return originalRead.call(this, key);
+  };
+  Storage.prototype.setItem = function(key, value) {
+    if (key === "scratchpad_trash") trashAccess.push("write");
+    return originalWrite.call(this, key, value);
+  };
+  try {
+    await app.type("Debounced edit");
+    assert.equal(app.read("scratchpad_notes")[0].content, "Debounced edit");
+    const editor = getAppElement("editor");
+    editor.value = "Immediate page-exit edit";
+    editor.dispatchEvent(new Event("input"));
+    app.dom.window.dispatchEvent(new Event("pagehide"));
+    assert.equal(app.read("scratchpad_notes")[0].content, "Immediate page-exit edit");
+    assert.deepEqual(trashAccess, []);
+    assert.equal(originalRead.call(app.storage, "scratchpad_trash"), JSON.stringify([deleted]));
+    await settle(450);
+  } finally {
+    Storage.prototype.getItem = originalRead;
+    Storage.prototype.setItem = originalWrite;
+  }
+});
+
+test("page exit retries a failed deletion with the ordered trash and notes writes", async () => {
+  const app = await bootApp({ instance: 3, storage: { scratchpad_notes: [note], scratchpad_folders: folders } });
+  const { document, Event, Storage } = app.dom.window;
+  const originalWrite = Storage.prototype.setItem;
+  let fail = true;
+  const writes = [];
+  Storage.prototype.setItem = function(key, value) {
+    writes.push(key);
+    if (key === "scratchpad_notes" && fail) throw new Error("Quota exceeded");
+    return originalWrite.call(this, key, value);
+  };
+  try {
+    document.querySelector(".note-item-delete").click();
+    await settle();
+    assert.equal(app.read("scratchpad_notes")[0].id, note.id);
+    assert.deepEqual(app.read("scratchpad_trash")[0].note, note);
+    fail = false;
+    writes.length = 0;
+    app.dom.window.dispatchEvent(new Event("pagehide"));
+    assert.deepEqual(writes, ["scratchpad_trash", "scratchpad_notes", "scratchpad_trash", "scratchpad_folders"]);
+    assert.ok(!app.read("scratchpad_notes").some(saved => saved.id === note.id));
+    assert.deepEqual(app.read("scratchpad_trash")[0].note, note);
+  } finally {
+    Storage.prototype.setItem = originalWrite;
+  }
 });

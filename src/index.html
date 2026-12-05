@@ -220,7 +220,7 @@
           <button id="local-recovery-replace-btn" class="mcp-config-copy-btn" type="button">Replace unreadable data…</button>
         </div>
         <div id="local-recovery-confirmation" hidden>
-          <p>This replaces only unreadable notes or folder metadata with empty values. Readable data and trash are kept. The desktop app must first save and verify an original recovery file outside localStorage. Export it too for safekeeping: deleting app data also deletes these files. Manual repair may still be needed.</p>
+          <p>The desktop app first saves and verifies a recovery file outside localStorage. It then resets the unreadable parts of the collection and keeps readable notes, folders, and trash. Export the recovery file for safekeeping if you plan to delete app data. Manual repair may still be needed.</p>
           <button id="local-recovery-cancel-btn" class="mcp-config-copy-btn" type="button">Cancel</button>
           <button id="local-recovery-confirm-btn" class="mcp-config-copy-btn" type="button">Preserve copy and replace unreadable data</button>
         </div>
@@ -688,7 +688,7 @@
           </div>
           <div class="shortcuts-section">
             <h4 class="shortcuts-heading">Unreadable data and recovery</h4>
-            <p class="shortcuts-note">If local notes or folder metadata cannot be read, the <strong>Local data recovery</strong> banner keeps the collection read-only and preserves the original values. <strong>Export preserved data…</strong> saves raw recovery JSON for manual repair (not a Markdown import or full backup); keep it private. <strong>Retry reading</strong> leaves the source unchanged. In the desktop app, <strong>Replace unreadable data…</strong> requires confirmation and a verified recovery file in app data, outside localStorage, before replacing unreadable values; readable data and trash are retained. Export for safekeeping because deleting app data deletes recovery files too. Healthy workspaces remain usable, and closing does not overwrite unreadable local data.</p>
+            <p class="shortcuts-note">If local notes, folders, or trash cannot be read, the collection opens read-only and the <strong>Local data recovery</strong> banner appears. <strong>Export preserved data…</strong> saves raw recovery JSON for manual repair. Keep that file private. <strong>Retry reading</strong> reloads the current local data. In the desktop app, <strong>Replace unreadable data…</strong> requires confirmation and a verified recovery file in app data before resetting unreadable values. Readable notes, folders, and trash are kept. Export a copy for safekeeping because deleting app data deletes recovery files too. You can still work in a healthy workspace.</p>
           </div>
           <div class="shortcuts-section">
             <h4 class="shortcuts-heading">Export and print one note</h4>

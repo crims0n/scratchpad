@@ -6,9 +6,10 @@ import {
   createLocalCollectionStorage,
   persistFoldersLocally,
   persistNotesLocally,
-  readStoredNotes
+  readStoredNotes,
+  readTrash
 } from "./storage.js";
-import { LOCAL_TRASH_KEY, readTrash, trashSummary, restoredNote, persistNotesAndTrashLocally, emptyTrashLocally } from "./trash.js";
+import { trashSummary, restoredNote, persistNotesAndTrashLocally, emptyTrashLocally } from "./trash.js";
 import { createTrashUi } from "./trash-ui.js";
 import { parseBackup, serializeBackup, replaceLocalCollection, recoverLocalRestore } from "./collection-backup.js";
 import { createUpdateUi } from "./updates.js";
@@ -271,7 +272,6 @@ const COLLAPSED_FOLDERS_KEY = "scratchpad_collapsed_folders";
 let notes = [];
 let folders = [];
 let trash = [];
-let trashLoadError = null;
 let trashNeedsSave = false;
 let activeNoteId = null;
 let secondaryNoteId = null;
@@ -424,9 +424,11 @@ const mcpWriter = createMcpWriter({
     if (candidate.dbPath) {
       await persistWorkspace(candidate);
     } else {
-      const result = ["create_folder", "rename_folder", "delete_folder"].includes(operation) && !trashNeedsSave
-        ? persistFoldersLocally(collectionStorage, candidate.folders)
-        : persistNotesAndTrashLocally(collectionStorage, candidate.notes, candidate.trash);
+      const result = trashNeedsSave
+        ? persistNotesAndTrashLocally(collectionStorage, candidate.notes, candidate.trash)
+        : ["create_folder", "rename_folder", "delete_folder"].includes(operation)
+          ? persistFoldersLocally(collectionStorage, candidate.folders)
+          : persistNotesLocally(collectionStorage, candidate.notes);
       if (!result.ok) throw new Error("Could not save MCP write to local storage");
       if (trashNeedsSave) {
         const folderResult = persistFoldersLocally(collectionStorage, candidate.folders);
@@ -465,7 +467,7 @@ async function persistWorkspace(candidate) {
 
 const trashUi = createTrashUi({
   state: () => ({ entries: trash, collectionId: mcpCollectionId,
-    error: isLocalRecoveryBlocked() ? "Local collection needs recovery before trash can be changed" : trashLoadError }),
+    error: isLocalRecoveryBlocked() ? "Local collection needs recovery before trash can be changed" : null }),
   restore: (id, collectionId) => enqueueWorkspaceOperation(async () => {
     checkTrashCollection(collectionId);
     const entry = trash.find(entry => entry.id === id);
@@ -502,7 +504,6 @@ const trashUi = createTrashUi({
 
 function checkTrashCollection(collectionId) {
   if (isLocalRecoveryBlocked()) throw new Error("Local collection needs recovery before trash can be changed");
-  if (trashLoadError) throw new Error(trashLoadError);
   if (collectionId !== mcpCollectionId || isCollectionTransitionBusy()) {
     throw new Error("Collection changed or is switching; reopen Trash before continuing");
   }
@@ -525,7 +526,6 @@ async function persistTrashState(nextNotes, nextTrash) {
 function refreshTrashUi() { trashUi.refresh(); }
 
 function applyNoteDeletion(note) {
-  if (trashLoadError) throw new Error(trashLoadError);
   const entry = { id: window.crypto.randomUUID(), note: structuredClone(note), deletedAt: Date.now(),
     folderName: folders.find(folder => folder.id === note.folderId)?.name ?? null };
   trash = [...trash, entry];
@@ -663,7 +663,6 @@ async function init() {
   // 3. Always load the local-only collection first as guaranteed baseline
   await recoverInterruptedCollectionRestore();
   loadLocalCollection();
-  loadTrashFromLocalStorage();
   if (!localCollection.blocked()) notes = normalizeNoteFolderAssignments(notes, folders);
   loadCollapsedFolders();
   adoptLegacyStashedNotes();
@@ -711,7 +710,6 @@ async function init() {
         folders = seedFolders;
       }
       trash = dbTrash;
-      trashLoadError = null;
       trashNeedsSave = false;
       refreshTrashUi();
       updateDbUiState(true);
@@ -1531,12 +1529,9 @@ function saveNotesToStorage({ noteId = activeNoteId, syncWorkspace = false } = {
     return workspaceSave;
   }
 
-  const noteResult = persistNotesAndTrashLocally(collectionStorage, notes, trash);
-  const folderResult = persistFoldersLocally(collectionStorage, folders);
-  const localResult = noteResult.ok ? folderResult : noteResult;
+  const localResult = persistLocalCollection();
 
   if (localResult.ok) {
-    trashNeedsSave = false;
     localMirrorFailureNotified = false;
   } else {
     console.error("Failed to save local workspace data", localResult.error);
@@ -1547,6 +1542,16 @@ function saveNotesToStorage({ noteId = activeNoteId, syncWorkspace = false } = {
   }
 
   return Promise.resolve(localResult.ok);
+}
+
+function persistLocalCollection() {
+  const noteResult = trashNeedsSave
+    ? persistNotesAndTrashLocally(collectionStorage, notes, trash)
+    : persistNotesLocally(collectionStorage, notes);
+  const folderResult = persistFoldersLocally(collectionStorage, folders);
+  const result = noteResult.ok ? folderResult : noteResult;
+  if (result.ok) trashNeedsSave = false;
+  return result;
 }
 
 function scheduleNoteSave(noteId, afterSave) {
@@ -1602,10 +1607,9 @@ function persistLocalMirrorBeforePageExit() {
   // the local-only collection with the workspace's notes.
   if (activeDbPath || localCollection.blocked() || isCollectionBackupBusy) return;
 
-  const result = persistNotesAndTrashLocally(collectionStorage, notes, trash);
-  const folderResult = persistFoldersLocally(collectionStorage, folders);
-  if (!result.ok || !folderResult.ok) {
-    console.error("Failed to flush local workspace data during page exit", result.error || folderResult.error);
+  const result = persistLocalCollection();
+  if (!result.ok) {
+    console.error("Failed to flush local workspace data during page exit", result.error);
   }
 }
 
@@ -2356,7 +2360,7 @@ function backupChoice(message, confirmLabel = null) {
 
 async function collectionBackupAction(restoring) {
   if (isCollectionTransitionBusy()) return;
-  if (isLocalRecoveryBlocked() || trashLoadError) {
+  if (isLocalRecoveryBlocked()) {
     showNotification("Recover unreadable collection data before backing up or restoring");
     return;
   }
@@ -2441,7 +2445,6 @@ async function collectionBackupAction(restoring) {
       localCollection.load();
     }
     ({ notes, folders, trash } = candidate);
-    trashLoadError = null;
     trashNeedsSave = false;
     activeNoteId = notes[0]?.id ?? null;
     secondaryNoteId = null;
@@ -2461,7 +2464,6 @@ async function collectionBackupAction(restoring) {
       localCollection.setRestoreBlocked(true);
       await recoverInterruptedCollectionRestore();
       loadLocalCollection();
-      loadTrashFromLocalStorage();
       activeNoteId = notes[0]?.id ?? null;
       renderNoteList();
       loadActiveNote({ reloadSecondary: true });
@@ -2493,7 +2495,7 @@ async function clearLocalCollectionAction() {
     showNotification("Clearing the local collection requires the desktop app and a verified safety backup");
     return;
   }
-  if (localCollection.blocked() || trashLoadError) {
+  if (localCollection.blocked()) {
     showNotification("Recover unreadable local data before clearing the collection");
     return;
   }
@@ -2529,7 +2531,7 @@ async function clearLocalCollectionAction() {
     if (!modal.contains(event.target)) { event.preventDefault(); event.stopImmediatePropagation(); }
   };
   const requireLocal = () => {
-    if (activeDbPath || collectionId !== mcpCollectionId || localCollection.blocked() || trashLoadError) {
+    if (activeDbPath || collectionId !== mcpCollectionId || localCollection.blocked()) {
       throw new Error("Local collection changed or needs recovery; no clearing was started");
     }
     // A failed legacy-key removal must not re-import old notes after a clear/restart.
@@ -2539,7 +2541,6 @@ async function clearLocalCollectionAction() {
   };
   const reloadView = async () => {
     loadLocalCollection();
-    loadTrashFromLocalStorage();
     activeNoteId = notes[0]?.id ?? null;
     secondaryNoteId = null;
     searchInput.value = "";
@@ -3451,10 +3452,12 @@ function refreshCollectionTransitionUi() {
   refreshEditorAvailability();
 }
 
-function loadLocalCollection() {
-  const saved = localCollection.load();
+function loadLocalCollection(saved = localCollection.load()) {
   notes = normalizePinnedNoteOrder(saved.notes);
   folders = normalizeFolders(saved.folders);
+  trash = saved.trash;
+  trashNeedsSave = false;
+  refreshTrashUi();
 }
 
 function setRecoveryRequiredState() {
@@ -3489,7 +3492,7 @@ function refreshLocalRecoveryUi() {
   document.getElementById("local-recovery-message").textContent = localRestoreError
     ? `Interrupted collection restore could not be recovered: ${localRestoreError}. Local data is read-only. Retry reading to recover the checkpoint; safety copies are in the app data directory's collection-backups folder.`
     : needsRecovery
-    ? `Local notes or folders could not be read. The original saved data has not been replaced. ${activeDbPath
+    ? `Local notes, folders, or trash could not be read. The original saved data has not been replaced. ${activeDbPath
       ? "Your workspace is usable; disconnect to retry or replace local data."
       : "This collection is read-only. Export the preserved data for manual recovery, or retry reading it."}`
     : recoveryArchiveError ? "Preserved recovery files could not be checked. Use Export preserved data to retry reading them."
@@ -3502,13 +3505,13 @@ function refreshLocalRecoveryUi() {
   refreshEditorAvailability();
   const clearButton = document.getElementById("local-clear-btn");
   clearButton.hidden = Boolean(activeDbPath);
-  clearButton.disabled = Boolean(activeDbPath) || needsRecovery || Boolean(trashLoadError) || !window.__TAURI__;
+  clearButton.disabled = Boolean(activeDbPath) || needsRecovery || !window.__TAURI__;
   clearButton.title = activeDbPath ? "Return to local notes before clearing; workspace files are never cleared"
-    : needsRecovery || trashLoadError ? "Recover unreadable local data before clearing"
+    : needsRecovery ? "Recover unreadable local data before clearing"
       : !window.__TAURI__ ? "Clearing requires a verified safety backup in the desktop app" : "Clear only local notes, folders, and trash";
   document.getElementById("local-clear-menu-scope").textContent = activeDbPath
     ? "Return to local notes to clear. Workspace files are never cleared."
-    : needsRecovery || trashLoadError ? "Recover unreadable local data before clearing."
+    : needsRecovery ? "Recover unreadable local data before clearing."
       : !window.__TAURI__ ? "Clearing requires the desktop app and a verified safety backup."
         : "Clears only local notes, folders, and trash.";
   for (const element of [newNoteBtn, newFolderBtn, importBtn, replaceOneBtn, replaceAllBtn,
@@ -3560,7 +3563,6 @@ async function recoverLocalCollection(replace = false) {
       await dbSaveQueue;
       await recoverInterruptedCollectionRestore();
       loadLocalCollection();
-      loadTrashFromLocalStorage();
       renderNoteList();
       activeNoteId = notes[0]?.id ?? null;
       loadActiveNote({ reloadSecondary: true });
@@ -3581,12 +3583,12 @@ async function recoverLocalCollection(replace = false) {
       if (collectionId !== mcpCollectionId || !isLocalRecoveryBlocked() || isCollectionTransitionBusy()) {
         throw new Error("Collection changed; return to local notes before continuing");
       }
-      if (replace) await localCollection.replaceUnreadable(() => {
+      const saved = replace ? await localCollection.replaceUnreadable(() => {
         if (collectionId !== mcpCollectionId || isCollectionTransitionBusy() || activeDbPath) {
           throw new Error("Collection changed or is closing; data remains protected");
         }
-      });
-      loadLocalCollection();
+      }) : localCollection.load();
+      loadLocalCollection(saved);
       if (!localCollection.blocked()) {
         notes = normalizeNoteFolderAssignments(notes, folders);
         adoptLegacyStashedNotes();
@@ -3603,7 +3605,7 @@ async function recoverLocalCollection(replace = false) {
       loadActiveNote({ reloadSecondary: true });
       refreshLocalRecoveryUi();
       if (!localCollection.blocked()) {
-        if (trashLoadError || !initializedSaved) setSaveFailedState();
+        if (!initializedSaved) setSaveFailedState();
         else setSavedState();
       }
       scheduleMcpSnapshotUpdate();
@@ -3614,19 +3616,6 @@ async function recoverLocalCollection(replace = false) {
   } catch (error) {
     status.textContent = `Could not recover local data: ${error.message || error}`;
   }
-}
-
-function loadTrashFromLocalStorage() {
-  try {
-    trash = readTrash(localStorage.getItem(LOCAL_TRASH_KEY));
-    trashLoadError = null;
-  } catch (error) {
-    trash = [];
-    trashLoadError = String(error.message || error);
-    showNotification("Trash could not be read; recovery data has been preserved");
-  }
-  trashNeedsSave = false;
-  refreshTrashUi();
 }
 
 async function loadWorkspaceTrash(dbPath) {
@@ -3816,7 +3805,6 @@ async function connectDatabaseImpl() {
   notes = nextNotes;
   folders = nextFolders;
   trash = workspaceTrash;
-  trashLoadError = null;
   trashNeedsSave = false;
   refreshTrashUi();
 
@@ -3855,7 +3843,6 @@ async function disconnectDatabaseImpl() {
   // The local-only collection was never written over while the workspace was
   // connected, so it is simply still there.
   loadLocalCollection();
-  loadTrashFromLocalStorage();
   if (!localCollection.blocked()) notes = normalizeNoteFolderAssignments(notes, folders);
 
   let initializedSaved = true;

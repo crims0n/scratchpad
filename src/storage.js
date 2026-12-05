@@ -2,6 +2,7 @@
 
 export const LOCAL_NOTES_KEY = "scratchpad_notes";
 export const LOCAL_FOLDERS_KEY = "scratchpad_folders";
+export const LOCAL_TRASH_KEY = "scratchpad_trash";
 
 // Used by earlier builds of this branch to set notes aside while local storage
 // was shared between the local-only collection and the active workspace. Read
@@ -38,14 +39,31 @@ export function parseLocalFolders(raw) {
   return value;
 }
 
+export function readTrash(raw) {
+  const entries = JSON.parse(raw ?? "[]");
+  if (!Array.isArray(entries) || entries.some(entry => !entry || typeof entry.id !== "string" || !entry.id.trim()
+    || !entry.note || typeof entry.note.id !== "string" || typeof entry.note.content !== "string"
+    || typeof entry.note.title !== "string" || !Number.isFinite(entry.note.updatedAt) || !Number.isFinite(entry.deletedAt))
+    || new Set(entries.map(entry => entry.id)).size !== entries.length) {
+    throw new Error("Trash data is unreadable");
+  }
+  return entries;
+}
+
+const COLLECTION_FIELDS = [
+  [LOCAL_NOTES_KEY, "notes", parseLocalNotes],
+  [LOCAL_FOLDERS_KEY, "folders", parseLocalFolders],
+  [LOCAL_TRASH_KEY, "trash", readTrash]
+];
+
 // All local collection writes use this adapter, including trash, legacy
 // adoption, MCP, and page-exit saves. A failed load locks the whole collection:
-// saving healthy notes must not destroy their unreadable folder metadata.
+// saving healthy data must not destroy unreadable values.
 export function createLocalCollectionStorage(storage, archive = null) {
   let loaded = false;
   let archiveAvailable = false;
   let restoreBlocked = false;
-  let snapshot = { notes: [], folders: [], raw: {}, errors: {}, readFailures: [] };
+  let snapshot = { notes: [], folders: [], trash: [], raw: {}, errors: {}, readFailures: [] };
   const blocked = () => restoreBlocked || !loaded || Object.keys(snapshot.errors).length > 0;
   const guarded = {
     getItem: key => storage.getItem(key),
@@ -56,8 +74,8 @@ export function createLocalCollectionStorage(storage, archive = null) {
   };
 
   function load() {
-    const next = { notes: [], folders: [], raw: {}, errors: {}, readFailures: [] };
-    for (const [key, field, parse] of [[LOCAL_NOTES_KEY, "notes", parseLocalNotes], [LOCAL_FOLDERS_KEY, "folders", parseLocalFolders]]) {
+    const next = { notes: [], folders: [], trash: [], raw: {}, errors: {}, readFailures: [] };
+    for (const [key, field, parse] of COLLECTION_FIELDS) {
       try {
         next.raw[key] = storage.getItem(key);
       } catch (error) {
@@ -80,8 +98,7 @@ export function createLocalCollectionStorage(storage, archive = null) {
     return {
       schemaVersion: 1, kind: "scratchpad-local-recovery", capturedAt: new Date().toISOString(),
       // Raw strings are deliberate: malformed JSON must survive byte-for-byte.
-      values: { ...snapshot.raw, scratchpad_trash: storage.getItem("scratchpad_trash"),
-        [LOCAL_NOTES_BACKUP_KEY]: storage.getItem(LOCAL_NOTES_BACKUP_KEY) },
+      values: { ...snapshot.raw, [LOCAL_NOTES_BACKUP_KEY]: storage.getItem(LOCAL_NOTES_BACKUP_KEY) },
       errors: snapshot.errors, unreadableKeys: snapshot.readFailures,
       // One-time compatibility with recovery copies made by earlier builds.
       // New archives never embed another native archive.
@@ -111,7 +128,7 @@ export function createLocalCollectionStorage(storage, archive = null) {
     const source = snapshot;
     const checkSource = () => {
       checkCurrent();
-      for (const key of [LOCAL_NOTES_KEY, LOCAL_FOLDERS_KEY]) {
+      for (const [key] of COLLECTION_FIELDS) {
         if (snapshot !== source || storage.getItem(key) !== source.raw[key]) {
           throw new Error("Local data changed; retry reading before replacing data");
         }
