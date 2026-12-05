@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import assert from "node:assert/strict";
+import { performance } from "node:perf_hooks";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
@@ -45,6 +46,20 @@ test("bundled SPL grammar colors commands, fields, functions, strings, macros, a
   assert.deepEqual(colored(spl, ranges, "syntax-comment"), ["```slow```"]);
   assert.deepEqual(colored(spl, ranges, "syntax-meta"), ["`my_macro(x)`"]);
   assert.equal(colored(spl, ranges, "syntax-punctuation").length, 3);
+});
+
+test("SPL highlighting keeps qualified field names whole", () => {
+  const spl = 'index=web | where host.name = "example" AND source:type != "access"';
+  const ranges = tokens(spl, { format: "SPL" });
+  assert.deepEqual(colored(spl, ranges, "syntax-code"), ["index", "host.name", "source:type"]);
+});
+
+test("SPL highlighting stays fast on long identifier runs", () => {
+  const longWord = "a".repeat(20000);
+  const start = performance.now();
+  assert.deepEqual(tokens(longWord, { format: "SPL" }), []);
+  const elapsed = performance.now() - start;
+  assert.ok(elapsed < 250, `SPL highlighting took ${elapsed.toFixed(1)} ms`);
 });
 
 test("labeled spl and splunk preview fences use the bundled SPL grammar", () => {

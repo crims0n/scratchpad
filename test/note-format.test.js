@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import assert from 'node:assert/strict';
+import { performance } from 'node:perf_hooks';
 import test from 'node:test';
 import { JSDOM } from 'jsdom';
 import { createNoteFormatDetector, detectNoteFormat } from '../src/note-format.js';
@@ -65,6 +66,42 @@ test('recognizes common Markdown and keeps fenced structured examples as Markdow
     '```json\n{"a": 1}\n```', '```xml\n<root/>\n```',
     '---\ntitle: Notes\n---\n\n# Heading\nSome prose'
   ]) assert.equal(detect(content), 'MD', content);
+});
+
+test('recognizes table separators with horizontal indentation and optional opening pipes', () => {
+  assert.equal(detect('Name | Value\n\n\t| :--- | ---: |\nItem | 3'), 'MD');
+  assert.equal(detect('Name | Value\n  :--- | ---: |\nItem | 3'), 'MD');
+});
+
+test('inline code pairs whole backtick runs and keeps quoted pipes out of SPL detection', () => {
+  assert.equal(detect('Run ``echo `name` | stats count | sort - count`` in the example.'), 'MD');
+  assert.equal(detect('A literal ``backtick` in prose.'), 'TXT');
+  assert.equal(detect('error | ``my_macro(`host`)`` | stats count | sort - count'), 'SPL');
+});
+
+test('long notes still use full-document block and structured format hints', () => {
+  const prose = 'Meeting notes for the operations team.\n'.repeat(1200);
+  assert.equal(detect(prose), 'TXT');
+  assert.equal(detect(`See **summary** for the outcome.\n${prose}`), 'MD');
+  assert.equal(detect(`${prose}\n# Follow-up`), 'MD');
+  assert.equal(detect(`${prose}\nSee **summary** for the outcome.`), 'TXT');
+  assert.equal(detect(`index=web host.name=example source:type=access\n${prose}`), 'SPL');
+});
+
+test('format detection stays fast on long backtracking-prone inputs', () => {
+  const cases = [
+    ['SPL terms on long identifier', `index=1 ${'a'.repeat(50000)}`, 'TXT'],
+    ['Markdown table separator with long horizontal whitespace', `a\n${' '.repeat(40000)}x`, 'TXT'],
+    ['unclosed bold markers', '**a '.repeat(10000), 'TXT'],
+    ['unclosed emphasis markers', `${' *a'.repeat(10000)}b`, 'TXT'],
+    ['unmatched backtick run', `x ${'`'.repeat(10000)}${'a'.repeat(10000)}`, 'TXT']
+  ];
+  for (const [label, content, expected] of cases) {
+    const start = performance.now();
+    assert.equal(detect(content), expected, label);
+    const elapsed = performance.now() - start;
+    assert.ok(elapsed < 250, `${label} took ${elapsed.toFixed(1)} ms`);
+  }
 });
 
 test('recognizes CSV with consistent columns, quoted commas, escapes, and multiline fields', () => {

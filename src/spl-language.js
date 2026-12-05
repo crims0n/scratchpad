@@ -43,7 +43,7 @@ export function splLanguage(hljs) {
         scope: { 1: "punctuation", 3: "keyword" }
       },
       { scope: "built_in", match: /\b[A-Za-z_]\w*(?=\()/ },
-      { scope: "variable", match: /[A-Za-z_][\w.:]*(?=\s*(?:[!<>=]=|=))/ },
+      { scope: "variable", match: /(?<![\w.:])[A-Za-z_][\w.:]*(?=\s*(?:[!<>=]=|=))/ },
       { scope: "variable", begin: /'/, end: /'/ },
       { scope: "number", match: /(?<![\w.])-?\d+(?:\.\d+)?(?![\w.])/ },
       { scope: "punctuation", match: /[|[\]]/ }
