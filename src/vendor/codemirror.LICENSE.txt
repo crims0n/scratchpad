@@ -102,7 +102,7 @@ THE SOFTWARE.
 
 ---
 
-@codemirror/view 6.44.0
+@codemirror/view 6.44.2
 
 MIT License
 
@@ -232,7 +232,7 @@ THE SOFTWARE.
 
 ---
 
-@lezer/markdown 1.8.2
+@lezer/markdown 1.8.3
 
 MIT License
 
