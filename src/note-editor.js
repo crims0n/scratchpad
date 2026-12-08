@@ -43,6 +43,12 @@ const comparisonGutter = gutter({
 
 export function getNoteEditor(element) { return editors.get(element); }
 
+function getBoundedSelection(start, end, direction, length) {
+  const to = Math.max(0, Math.min(length, end));
+  const from = Math.max(0, Math.min(to, start));
+  return direction === "backward" ? EditorSelection.single(to, from) : EditorSelection.single(from, to);
+}
+
 // A small source/selection API keeps application features independent of the
 // editor engine. CodeMirror's document is the only copy of editable content.
 export function createNoteEditor(element, { label, placeholder = "" } = {}) {
@@ -164,19 +170,15 @@ export function createNoteEditor(element, { label, placeholder = "" } = {}) {
     get selectionEnd() { return view.state.selection.main.to; },
     get selectionDirection() { return view.state.selection.main.anchor > view.state.selection.main.head ? "backward" : "forward"; },
     setSelectionRange(start, end, direction = "forward") {
-      const length = view.state.doc.length;
-      const to = Math.max(0, Math.min(length, end));
-      const from = Math.max(0, Math.min(to, start));
-      view.dispatch({ selection: EditorSelection.single(direction === "backward" ? to : from, direction === "backward" ? from : to) });
+      view.dispatch({ selection: getBoundedSelection(start, end, direction, view.state.doc.length) });
     },
     applyEdit(edit) {
       if (readOnly) return;
       const change = getChangedRange(this.value, edit.value);
-      const direction = this.selectionDirection;
-      const start = edit.selectionStart, end = edit.selectionEnd;
+      const changes = view.state.changes({ from: change.start, to: change.previousEnd, insert: change.replacement });
       view.dispatch({
-        changes: { from: change.start, to: change.previousEnd, insert: change.replacement },
-        selection: EditorSelection.single(direction === "backward" ? end : start, direction === "backward" ? start : end),
+        changes,
+        selection: getBoundedSelection(edit.selectionStart, edit.selectionEnd, this.selectionDirection, changes.newLength),
         annotations: [Transaction.userEvent.of("input.scratchpad"), isolateHistory.of("full")],
         scrollIntoView: true
       });

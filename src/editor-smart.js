@@ -178,6 +178,13 @@ function replaceOrderedMarker(block, item, number) {
     block.slice(item.markerStart + item.marker.length);
 }
 
+function getMovedListCursorOffset(cursorOffset, markerStart, lineLength, markerWidthChange) {
+  const offset = cursorOffset > markerStart
+    ? Math.max(markerStart, cursorOffset + markerWidthChange)
+    : cursorOffset;
+  return Math.max(0, Math.min(lineLength + markerWidthChange, offset));
+}
+
 export function getListMoveEdit(value, selectionStart, selectionEnd, direction) {
   if (
     selectionStart !== selectionEnd ||
@@ -187,10 +194,12 @@ export function getListMoveEdit(value, selectionStart, selectionEnd, direction) 
   ) return null;
 
   const lineStart = getLineStart(value, selectionStart);
-  const item = parseListLine(value.slice(lineStart, getLineEnd(value, lineStart)));
+  const line = value.slice(lineStart, getLineEnd(value, lineStart));
+  const item = parseListLine(line);
   if (!item) return null;
 
   const currentEnd = getListSubtreeEnd(value, lineStart, item);
+  const currentBlock = value.slice(lineStart, currentEnd);
   const cursorOffset = selectionStart - lineStart;
 
   if (direction < 0) {
@@ -198,18 +207,19 @@ export function getListMoveEdit(value, selectionStart, selectionEnd, direction) 
     if (!previous) return null;
     const previousEnd = lineStart - 1;
     let previousBlock = value.slice(previous.lineStart, previousEnd);
-    let currentBlock = value.slice(lineStart, currentEnd);
+    let movedBlock = currentBlock;
     if (item.number !== null && previous.item.number !== null) {
-      currentBlock = replaceOrderedMarker(currentBlock, item, previous.item.number);
+      movedBlock = replaceOrderedMarker(currentBlock, item, previous.item.number);
       previousBlock = replaceOrderedMarker(previousBlock, previous.item, item.number);
     }
-    const replacement = `${currentBlock}\n${previousBlock}`;
+    const replacement = `${movedBlock}\n${previousBlock}`;
+    const movedOffset = getMovedListCursorOffset(cursorOffset, item.markerStart, line.length, movedBlock.length - currentBlock.length);
     return replaceRange(
       value,
       previous.lineStart,
       currentEnd,
       replacement,
-      previous.lineStart + cursorOffset
+      previous.lineStart + movedOffset
     );
   }
 
@@ -223,19 +233,20 @@ export function getListMoveEdit(value, selectionStart, selectionEnd, direction) 
   ) return null;
 
   const nextEnd = getListSubtreeEnd(value, nextStart, nextItem);
-  let currentBlock = value.slice(lineStart, currentEnd);
+  let movedBlock = currentBlock;
   let nextBlock = value.slice(nextStart, nextEnd);
   if (item.number !== null && nextItem.number !== null) {
-    currentBlock = replaceOrderedMarker(currentBlock, item, nextItem.number);
+    movedBlock = replaceOrderedMarker(currentBlock, item, nextItem.number);
     nextBlock = replaceOrderedMarker(nextBlock, nextItem, item.number);
   }
-  const replacement = `${nextBlock}\n${currentBlock}`;
+  const replacement = `${nextBlock}\n${movedBlock}`;
+  const movedOffset = getMovedListCursorOffset(cursorOffset, item.markerStart, line.length, movedBlock.length - currentBlock.length);
   return replaceRange(
     value,
     lineStart,
     nextEnd,
     replacement,
-    lineStart + nextBlock.length + 1 + cursorOffset
+    lineStart + nextBlock.length + 1 + movedOffset
   );
 }
 
