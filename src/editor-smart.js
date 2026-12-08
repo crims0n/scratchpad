@@ -179,7 +179,9 @@ function replaceOrderedMarker(block, item, number) {
 }
 
 function getMovedListCursorOffset(cursorOffset, markerStart, lineLength, markerWidthChange) {
-  const offset = cursorOffset > markerStart ? cursorOffset + markerWidthChange : cursorOffset;
+  const offset = cursorOffset > markerStart
+    ? Math.max(markerStart, cursorOffset + markerWidthChange)
+    : cursorOffset;
   return Math.max(0, Math.min(lineLength + markerWidthChange, offset));
 }
 

@@ -37,11 +37,13 @@ test("Alt+Up and Alt+Down move list subtrees and renumber ordered siblings", () 
 test("list moves keep the cursor on the moved line when marker width changes", () => {
   const ascending = "9. a\n10. b";
   const descending = "10. b\n9. a";
+  const blockquoted = "> 9. a\n> 100. b";
   const cases = [
     { value: ascending, direction: -1, cursors: [[5, 0], [7, 1], [10, 4]], result: "9. b\n10. a" },
     { value: ascending, direction: 1, cursors: [[0, 5], [1, 7], [4, 10]], result: "9. b\n10. a" },
     { value: descending, direction: -1, cursors: [[6, 0], [7, 2], [10, 5]], result: "10. a\n9. b" },
-    { value: descending, direction: 1, cursors: [[0, 6], [2, 7], [5, 10]], result: "10. a\n9. b" }
+    { value: descending, direction: 1, cursors: [[0, 6], [2, 7], [5, 10]], result: "10. a\n9. b" },
+    { value: blockquoted, direction: -1, cursors: [[8, 1], [10, 2], [15, 6]], result: "> 9. b\n> 100. a" }
   ];
 
   for (const { value, direction, cursors, result } of cases) {
