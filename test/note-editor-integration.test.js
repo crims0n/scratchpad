@@ -3,6 +3,18 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { bootApp, getAppElement } from "./helpers/app-harness.js";
 
+test("editor edits clamp a backward selection to the resulting document", async () => {
+  await bootApp({ instance: "edit-selection-bounds" });
+  const editor = getAppElement("editor");
+  editor.loadDocument("previous text");
+  editor.setSelectionRange(0, 4, "backward");
+
+  editor.applyEdit({ value: "a\r\nb", selectionStart: -1, selectionEnd: 20 });
+
+  assert.equal(editor.value, "a\nb");
+  assert.deepEqual([editor.selectionStart, editor.selectionEnd, editor.selectionDirection], [0, 3, "backward"]);
+});
+
 test("external append fallback resets history for mismatched source or note identity", async () => {
   await bootApp({ instance: "append-fallback" });
   const editor = getAppElement("editor");
