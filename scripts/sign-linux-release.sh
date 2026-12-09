@@ -47,7 +47,8 @@ fingerprint=${SIGNING_KEY_FINGERPRINT:?SIGNING_KEY_FINGERPRINT must be set}
 public_key=$(realpath "$public_key")
 scripts=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/linux-release.XXXXXX")
-mkdir -p "$work/assets" "$work/verify"
+mkdir "$work/assets"
+mkdir -m 700 "$work/verify"
 echo "Working in $work"
 trap 'rm -rf "$work"' EXIT
 
@@ -75,8 +76,9 @@ cd "$work/assets"
 
 # A clean keyring holding only the published key: verification must not rely
 # on anything else present on the runner.
-gpg --batch --dearmor < "$public_key" > "$work/verify/release-signing.gpg"
-key_fingerprints=$(gpg --batch --show-keys --with-colons "$public_key" | awk -F: '$1 == "fpr" { print $10 }')
+gpg --batch --no-options --homedir "$work/verify" --dearmor < "$public_key" > "$work/verify/release-signing.gpg"
+key_fingerprints=$(gpg --batch --no-options --homedir "$work/verify" --show-keys --with-colons "$public_key" \
+  | awk -F: '$1 == "fpr" { print $10 }')
 grep -qx "$fingerprint" <<< "$key_fingerprints" || fail "Imported key $fingerprint is not the published key."
 
 # 2. Authenticate each embedded signature over appimagetool's normalized

@@ -2,14 +2,34 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, writeFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import test from "node:test";
 import { assertNativeToolchain } from "../scripts/check-native-toolchain.mjs";
-import { appImageSigningData } from "../scripts/appimage-signature.mjs";
+import { appImagePayloadOffset, appImageSigningData } from "../scripts/appimage-signature.mjs";
 import { verifyLinuxPayloads } from "../scripts/verify-linux-release.mjs";
 import { appImageFixture } from "./helpers/appimage-fixture.js";
+
+function type2RuntimeFixture(architecture, sectionAfterTable) {
+  const names = Buffer.from("\0.shstrtab\0");
+  const tableOffset = sectionAfterTable ? 64 : 128;
+  const namesOffset = sectionAfterTable ? 192 : 64;
+  const runtime = Buffer.alloc(Math.max(tableOffset + 128, namesOffset + names.length));
+  const { bytes } = appImageFixture(architecture, "");
+  bytes.copy(runtime, 0, 0, 64);
+  runtime.write("AI\x02", 8);
+  runtime.writeBigUInt64LE(BigInt(tableOffset), 40);
+  runtime.writeUInt16LE(2, 60);
+  runtime.writeUInt16LE(1, 62);
+  const namesEntry = tableOffset + 64;
+  runtime.writeUInt32LE(1, namesEntry);
+  runtime.writeUInt32LE(3, namesEntry + 4);
+  runtime.writeBigUInt64LE(BigInt(namesOffset), namesEntry + 24);
+  runtime.writeBigUInt64LE(BigInt(names.length), namesEntry + 32);
+  names.copy(runtime, namesOffset);
+  return runtime;
+}
 
 test("one native-host guard rejects emulated Node.js and near-matching Rust hosts", () => {
   const input = { architecture: "arm64", target: "aarch64-pc-windows-msvc", nodeArchitecture: "arm64",
@@ -70,5 +90,64 @@ test("AppImage metadata parsing rejects truncated, oversized, overlapping and du
   for (const bytes of variants) {
     await writeFile(path, bytes);
     await assert.rejects(appImageSigningData(path));
+  }
+});
+
+test("AppImage offset follows the ELF layout and requires a type-2 SquashFS payload", async t => {
+  const root = await mkdtemp(join(tmpdir(), "sp-appimage-offset-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const path = join(root, "test.AppImage");
+  for (const sectionAfterTable of [false, true]) {
+    const runtime = type2RuntimeFixture("x64", sectionAfterTable);
+    await writeFile(path, Buffer.concat([runtime, Buffer.from("hsqs")]));
+    assert.equal(await appImagePayloadOffset(path), runtime.length);
+    await writeFile(path, runtime);
+    await assert.rejects(appImagePayloadOffset(path), /payload offset/);
+    await writeFile(path, Buffer.concat([runtime, Buffer.from("test")]));
+    await assert.rejects(appImagePayloadOffset(path), /SquashFS/);
+    runtime[10] = 1;
+    await writeFile(path, Buffer.concat([runtime, Buffer.from("hsqs")]));
+    await assert.rejects(appImagePayloadOffset(path), /type-2/);
+  }
+});
+
+test("Linux inspection extracts both package formats without changing staged AppImages", { skip: process.platform !== "linux" }, async t => {
+  try {
+    execFileSync("dpkg-deb", ["--version"], { stdio: "pipe" });
+    execFileSync("mksquashfs", ["-version"], { stdio: "pipe" });
+    execFileSync("unsquashfs", ["-help"], { stdio: "pipe" });
+  } catch (cause) {
+    const message = "Linux package inspection needs dpkg-deb and squashfs-tools";
+    if (process.env.CI === "true") throw new Error(message, { cause });
+    t.skip(message);
+    return;
+  }
+  const root = await mkdtemp(join(tmpdir(), "sp-inspect-linux-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  for (const [architecture, debArchitecture] of [["x64", "amd64"], ["arm64", "arm64"]]) {
+    const base = join(root, architecture);
+    const staging = join(base, "staged packages");
+    const files = join(base, "files");
+    const built = join(files, "usr/bin/scratchpad");
+    const squashfs = join(base, "payload.squashfs");
+    const inspection = join(base, "inspection");
+    await mkdir(staging, { recursive: true });
+    await mkdir(join(files, "usr/bin"), { recursive: true });
+    const application = appImageFixture(architecture, "application").bytes;
+    await writeFile(built, application);
+    execFileSync("mksquashfs", [files, squashfs, "-noappend", "-no-progress", "-processors", "1"], { stdio: "pipe" });
+    const appimage = join(staging, "Scratchpad.AppImage");
+    const packageBytes = Buffer.concat([type2RuntimeFixture(architecture, architecture === "arm64"), await readFile(squashfs)]);
+    await writeFile(appimage, packageBytes, { mode: 0o644 });
+    const mode = (await stat(appimage)).mode;
+    await mkdir(join(files, "DEBIAN"));
+    await writeFile(join(files, "DEBIAN/control"),
+      `Package: scratchpad-test\nVersion: 1.0.0\nArchitecture: ${debArchitecture}\nMaintainer: Test\nDescription: Package inspection fixture\n`);
+    execFileSync("dpkg-deb", ["--build", files, join(staging, "Scratchpad.deb")], { stdio: "pipe" });
+    execFileSync("bash", ["scripts/inspect-linux-packages.sh", architecture, staging, built, "scratchpad", inspection], { stdio: "pipe" });
+    assert.deepEqual(await readFile(join(inspection, "deb/usr/bin/scratchpad")), application);
+    assert.deepEqual(await readFile(join(inspection, "appimage/squashfs-root/usr/bin/scratchpad")), application);
+    assert.deepEqual(await readFile(appimage), packageBytes);
+    assert.equal((await stat(appimage)).mode, mode);
   }
 });

@@ -26,7 +26,7 @@ jobs:
       - name: Install Linux dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf xdg-utils
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf xdg-utils squashfs-tools
 
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -187,7 +187,7 @@ jobs:
         if: matrix.release_platform == 'linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf xdg-utils
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf xdg-utils squashfs-tools
 
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -268,6 +268,15 @@ jobs:
           uploadUpdaterJson: false
           args: ${{ matrix.args }}
 
+      - name: Remove release-signing key
+        if: always() && matrix.release_platform == 'linux'
+        env:
+          GNUPGHOME: ${{ runner.temp }}/release-signing-gnupg
+        run: |
+          gpgconf --kill gpg-agent || true
+          gpgconf --remove-socketdir || true
+          rm -rf "$GNUPGHOME"
+
       - name: Stage canonical release filenames
         id: stage_assets
         env:
@@ -322,19 +331,9 @@ jobs:
       - name: Verify Linux embedded signatures and record native package hashes
         if: matrix.release_platform == 'linux'
         env:
-          GNUPGHOME: ${{ runner.temp }}/release-signing-gnupg
           SIGNING_KEY_FINGERPRINT: ${{ steps.signing_key.outputs.fingerprint }}
           VERIFICATION_EVIDENCE_PATH: ${{ runner.temp }}/release-verification/linux-${{ matrix.architecture }}.json
         run: scripts/sign-linux-release.sh site/release-signing-key.asc --assets-dir "$RUNNER_TEMP/release-assets" --architecture "$RELEASE_ARCHITECTURE" --packages-only
-
-      - name: Remove release-signing key
-        if: always() && matrix.release_platform == 'linux'
-        env:
-          GNUPGHOME: ${{ runner.temp }}/release-signing-gnupg
-        run: |
-          gpgconf --kill gpg-agent || true
-          gpgconf --remove-socketdir || true
-          rm -rf "$GNUPGHOME"
 
       - name: Save verified release files
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
