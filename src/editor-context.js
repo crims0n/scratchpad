@@ -25,12 +25,13 @@ export function removeIndentLevel(indentation) {
   return indentation.slice(0, Math.max(0, indentation.length - INDENT_WIDTH));
 }
 
-export function getBlockquotePrefix(line) {
+export function getBlockquotePrefix(line, maxDepth = Infinity) {
+  if (maxDepth === 0) return "";
   const leading = line.match(/^[ \t]{0,3}/)[0];
   if (line[leading.length] !== ">") return "";
 
   let position = leading.length;
-  while (line[position] === ">") {
+  for (let depth = 0; depth < maxDepth && line[position] === ">"; depth += 1) {
     position += 1;
     if (line[position] === " " || line[position] === "\t") position += 1;
   }
@@ -64,39 +65,46 @@ export function parseListLine(line) {
   };
 }
 
-function getFenceMarker(line) {
-  const container = getBlockquotePrefix(line);
-  const match = line.slice(container.length).match(/^[ ]{0,3}(`{3,}|~{3,})(.*)$/);
+function getFenceMarker(line, quoteDepth) {
+  const match = line.match(/^( {0,3})(`{3,}|~{3,})(.*)$/);
   if (!match) return null;
+  const [, indentation, marker, suffix] = match;
+  if (marker[0] === "`" && suffix.includes("`")) return null;
   return {
-    character: match[1][0],
-    container,
-    length: match[1].length,
-    suffix: match[2]
+    character: marker[0],
+    indentation,
+    length: marker.length,
+    quoteDepth,
+    suffix
   };
 }
 
+export function getFenceLine(line, previousFence) {
+  // Quote markers beyond the opening depth are part of the code body.
+  const container = getBlockquotePrefix(line, previousFence?.quoteDepth);
+  const quoteDepth = container ? container.split(">").length - 1 : 0;
+  const activeFence = previousFence && quoteDepth === previousFence.quoteDepth ? previousFence : null;
+  const marker = getFenceMarker(line.slice(container.length), quoteDepth);
+  const closesFence = Boolean(
+    activeFence && marker &&
+    marker.character === activeFence.character &&
+    marker.length >= activeFence.length &&
+    /^[ \t]*$/.test(marker.suffix)
+  );
+  const nextFence = closesFence ? null : activeFence ?? marker;
+  return { container, activeFence, marker, closesFence, nextFence };
+}
+
 export function getFenceStateBeforeLine(value, lineStart) {
-  const lines = value.slice(0, lineStart).split("\n");
-  let fence = null;
+  if (lineStart === 0) return null;
+  let previousFence = null;
 
-  for (const line of lines) {
-    const marker = getFenceMarker(line);
-    if (!marker) continue;
-
-    if (!fence) {
-      fence = marker;
-    } else if (
-      marker.character === fence.character &&
-      marker.container === fence.container &&
-      marker.length >= fence.length &&
-      !marker.suffix.trim()
-    ) {
-      fence = null;
-    }
+  for (const line of value.slice(0, lineStart - 1).split("\n")) {
+    previousFence = getFenceLine(line, previousFence).nextFence;
   }
 
-  return fence;
+  const line = value.slice(lineStart, getLineEnd(value, lineStart));
+  return getFenceLine(line, previousFence).activeFence;
 }
 
 export function isInsideFencedCode(value, position) {

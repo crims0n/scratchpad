@@ -148,6 +148,25 @@ test("Markdown syntax ranges color headings, inline markup, and fenced code", ()
   assert.deepEqual(colored(text, ranges, "syntax-code-block"), ["const answer = 42;"]);
 });
 
+test("Markdown highlights a triple-backtick inline span without opening a fence", () => {
+  const text = "```inline```\n```unmatched``\n# Heading";
+  const ranges = tokens(text, { format: "MD" });
+  assert.deepEqual(colored(text, ranges, "syntax-code"), ["```inline```"]);
+  assert.deepEqual(colored(text, ranges, "syntax-code-block"), []);
+  assert.deepEqual(colored(text, ranges, "syntax-heading"), ["Heading"]);
+});
+
+test("Markdown code highlighting ends when its blockquote ends", () => {
+  const text = [
+    "> ```js", "> > ```", "> const outer = 1;", "# Heading",
+    "> > ~~~foo`bar", ">>const nested = 2;", "> **parent**"
+  ].join("\n");
+  const ranges = tokens(text, { format: "MD" });
+  assert.deepEqual(colored(text, ranges, "syntax-code-block"), ["> ```", "const outer = 1;", "const nested = 2;"]);
+  assert.deepEqual(colored(text, ranges, "syntax-heading"), ["Heading"]);
+  assert.deepEqual(colored(text, ranges, "syntax-emphasis"), ["**parent**"]);
+});
+
 test("presentation ranges clamp offsets and discard unsupported decoration classes", () => {
   const text = "# changed heading";
   const ranges = tokens(text, { matches: [{ start: -5, end: 9 }, { start: NaN, end: 10 }], activeMatchIndex: 0,

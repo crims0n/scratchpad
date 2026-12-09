@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { getFenceLine } from "./editor-context.js";
 import { splLanguage } from "./spl-language.js";
 
 const SYNTAX_CLASSES = new Set([
@@ -91,34 +92,30 @@ function paintMatches(line, lineStart, expression, className, classes) {
 function buildMarkdownClasses(text) {
   const classes = Array.from({ length: text.length }, () => null);
   let offset = 0;
-  let openFence = null;
+  let previousFence = null;
 
   for (const lineWithBreak of text.match(/.*(?:\n|$)/g) ?? []) {
     if (lineWithBreak === "" && offset >= text.length) break;
     const line = lineWithBreak.endsWith("\n") ? lineWithBreak.slice(0, -1) : lineWithBreak;
-    const fence = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+    const { container, activeFence, marker, closesFence, nextFence } = getFenceLine(line, previousFence);
+    previousFence = nextFence;
 
-    if (openFence) {
-      const closingFence = line.match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/);
-      if (
-        closingFence &&
-        closingFence[1][0] === openFence.character &&
-        closingFence[1].length >= openFence.length
-      ) {
-        paint(classes, offset, offset + line.length, "syntax-punctuation");
-        openFence = null;
-      } else {
-        paint(classes, offset, offset + line.length, "syntax-code-block");
-      }
+    if (activeFence) {
+      const contentStart = offset + container.length;
+      const className = closesFence ? "syntax-punctuation" : "syntax-code-block";
+      paint(classes, offset, contentStart, "syntax-punctuation");
+      paint(classes, contentStart, offset + line.length, className);
       offset += lineWithBreak.length;
       continue;
     }
 
-    if (fence) {
-      const markerStart = line.indexOf(fence[1]);
-      paint(classes, offset + markerStart, offset + markerStart + fence[1].length, "syntax-punctuation");
-      paint(classes, offset + markerStart + fence[1].length, offset + line.length, "syntax-code");
-      openFence = { character: fence[1][0], length: fence[1].length };
+    if (marker) {
+      const contentStart = offset + container.length;
+      const markerStart = contentStart + marker.indentation.length;
+      const markerEnd = markerStart + marker.length;
+      paint(classes, offset, contentStart, "syntax-punctuation");
+      paint(classes, markerStart, markerEnd, "syntax-punctuation");
+      paint(classes, markerEnd, offset + line.length, "syntax-code");
       offset += lineWithBreak.length;
       continue;
     }
@@ -155,7 +152,7 @@ function buildMarkdownClasses(text) {
     }
 
     // Inline code takes priority over the other inline constructs.
-    paintMatches(line, offset, /(`+)(?!`)[^\n]*?\1/g, "syntax-code", classes);
+    paintMatches(line, offset, /(?<!`)(`+)(?!`)[^\n]*?(?<!`)\1(?!`)/g, "syntax-code", classes);
     paintMatches(line, offset, /!?\[[^\]\n]*\]\([^\n)]*\)/g, "syntax-link", classes);
     paintMatches(line, offset, /!?\[[^\]\n]+\]\[[^\]\n]*\]/g, "syntax-link", classes);
     paintMatches(line, offset, /<https?:\/\/[^>\n]+>/g, "syntax-link", classes);
