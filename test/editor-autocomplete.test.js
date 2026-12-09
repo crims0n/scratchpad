@@ -162,6 +162,20 @@ test("Enter treats a list inside a quote-scoped fence as code", () => {
   });
 });
 
+test("Enter inside a fence does not copy quote markers beyond the fence depth", () => {
+  for (const { value, continuation } of [
+    { value: "```sh\n> echo hi", continuation: "" },
+    { value: "> ```md\n> > literal", continuation: "> " }
+  ]) {
+    const continued = `${value}\n${continuation}`;
+    assert.deepEqual(getMarkdownAutocompleteEdit(value, value.length, value.length), {
+      value: continued,
+      selectionStart: continued.length,
+      selectionEnd: continued.length
+    });
+  }
+});
+
 test("Enter inside inline code does not continue surrounding Markdown", () => {
   assert.equal(getMarkdownAutocompleteEdit("- `code`", 4, 4), null);
 });

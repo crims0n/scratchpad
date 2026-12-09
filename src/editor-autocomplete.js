@@ -135,9 +135,8 @@ function getFenceEdit(value, selectionStart) {
 
   if (!fenceBeforeLine || closesFence) return null;
 
-  const lineContainer = getBlockquotePrefix(beforeCursor);
-  const indentation = beforeCursor.slice(lineContainer.length).match(/^[ \t]*/)[0];
-  const linePrefix = `${lineContainer}${indentation}`;
+  const indentation = beforeCursor.slice(container.length).match(/^[ \t]*/)[0];
+  const linePrefix = `${container}${indentation}`;
   const followingWhitespace = afterCursor.match(/^[ \t]*/)[0].length;
   const insertion = `\n${linePrefix}`;
   const cursor = selectionStart + insertion.length;
