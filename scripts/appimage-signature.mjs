@@ -17,6 +17,45 @@ async function readExactly(file, size, position) {
   return bytes;
 }
 
+async function readSectionTable(file, size) {
+  const header = await readExactly(file, 64, 0);
+  if (header.subarray(0, 6).toString("hex") !== "7f454c460201") throw new Error("Expected little-endian ELF64 AppImage");
+  const tableOffset = Number(header.readBigUInt64LE(40));
+  const entrySize = header.readUInt16LE(58);
+  const count = header.readUInt16LE(60);
+  const namesIndex = header.readUInt16LE(62);
+  const tableEnd = tableOffset + entrySize * count;
+  if (!Number.isSafeInteger(tableOffset) || tableOffset < 64 || entrySize < 64 || entrySize > 1024
+    || !count || count > 8192 || !namesIndex || namesIndex >= count || tableEnd > size) {
+    throw new Error("Invalid AppImage ELF section table");
+  }
+  const table = await readExactly(file, entrySize * count, tableOffset);
+  const section = index => {
+    const offset = index * entrySize;
+    return { nameIndex: table.readUInt32LE(offset), type: table.readUInt32LE(offset + 4),
+      offset: Number(table.readBigUInt64LE(offset + 24)), size: Number(table.readBigUInt64LE(offset + 32)) };
+  };
+  return { header, tableOffset, tableEnd, count, namesIndex, section };
+}
+
+export async function appImagePayloadOffset(path) {
+  const file = await open(path, "r");
+  try {
+    const { size } = await file.stat();
+    const { header, tableEnd, count, section } = await readSectionTable(file, size);
+    if (header.subarray(8, 11).toString("hex") !== "414902") throw new Error("Expected a type-2 AppImage");
+    // Match read_elf64 in the AppImage type-2 runtime. The payload begins
+    // after the section table or the last section, whichever ends later.
+    const last = section(count - 1);
+    const offset = Math.max(tableEnd, last.offset + last.size);
+    if (!Number.isSafeInteger(offset) || offset > size - 4) throw new Error("Invalid AppImage payload offset");
+    if ((await readExactly(file, 4, offset)).toString("latin1") !== "hsqs") {
+      throw new Error("Expected a SquashFS payload at the AppImage offset");
+    }
+    return offset;
+  } finally { await file.close(); }
+}
+
 // appimagetool signs the 64 ASCII hex digest bytes before embedding signature
 // and key data. Restore those two reserved sections to zeros when hashing.
 // https://github.com/AppImage/AppImageKit/blob/master/src/appimagetool_sign.c
@@ -24,23 +63,7 @@ export async function appImageSigningData(path) {
   const file = await open(path, "r");
   try {
     const { size } = await file.stat();
-    const header = await readExactly(file, 64, 0);
-    if (header.subarray(0, 6).toString("hex") !== "7f454c460201") throw new Error("Expected little-endian ELF64 AppImage");
-    const tableOffset = Number(header.readBigUInt64LE(40));
-    const entrySize = header.readUInt16LE(58);
-    const count = header.readUInt16LE(60);
-    const namesIndex = header.readUInt16LE(62);
-    const tableEnd = tableOffset + entrySize * count;
-    if (!Number.isSafeInteger(tableOffset) || tableOffset < 64 || entrySize < 64 || entrySize > 1024
-      || !count || count > 8192 || !namesIndex || namesIndex >= count || tableEnd > size) {
-      throw new Error("Invalid AppImage ELF section table");
-    }
-    const table = await readExactly(file, entrySize * count, tableOffset);
-    const section = index => {
-      const offset = index * entrySize;
-      return { nameIndex: table.readUInt32LE(offset), type: table.readUInt32LE(offset + 4),
-        offset: Number(table.readBigUInt64LE(offset + 24)), size: Number(table.readBigUInt64LE(offset + 32)) };
-    };
+    const { tableOffset, tableEnd, count, namesIndex, section } = await readSectionTable(file, size);
     const valid = section => Number.isSafeInteger(section.offset) && Number.isSafeInteger(section.size)
       && section.offset >= 64 && section.size > 0 && section.size <= 1024 * 1024 && section.offset + section.size <= size;
     const namesSection = section(namesIndex);
@@ -105,7 +128,11 @@ export async function verifyAppImageSignature(path, publicKey) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const [path, publicKey] = process.argv.slice(2);
-  await verifyAppImageSignature(path, publicKey);
-  console.log(`Verified embedded AppImage signature: ${path}`);
+  if (process.argv[2] === "--payload-offset") {
+    console.log(await appImagePayloadOffset(process.argv[3]));
+  } else {
+    const [path, publicKey] = process.argv.slice(2);
+    await verifyAppImageSignature(path, publicKey);
+    console.log(`Verified embedded AppImage signature: ${path}`);
+  }
 }

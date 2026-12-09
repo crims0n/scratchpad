@@ -62,8 +62,10 @@ test("Linux handoffs authenticate embedded AppImages and one four-package checks
     await writeFile(appimagePath, fixture.bytes);
     await writeFile(join(assets, deb), `synthetic ${architecture} Debian package`);
     execFileSync("bash", [join(scripts, "sign-linux-release.sh"), publicKey, "--assets-dir", assets,
-      "--architecture", architecture, "--packages-only"], { stdio: "pipe", env: { ...env, RELEASE_ARCHITECTURE: architecture,
-      VERIFICATION_EVIDENCE_PATH: join(records, `linux-${architecture}.json`) } });
+      "--architecture", architecture, "--packages-only"], { stdio: "pipe", env: {
+      ...env, GNUPGHOME: join(root, "removed-signing-home"), RELEASE_ARCHITECTURE: architecture,
+      VERIFICATION_EVIDENCE_PATH: join(records, `linux-${architecture}.json`)
+    } });
   }
   // A real signature from the trusted key, copied from another image, must
   // fail rather than passing merely because its issuer fingerprint matches.
