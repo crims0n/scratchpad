@@ -2,6 +2,7 @@
 
 import {
   getBlockquotePrefix,
+  getFenceLine,
   getFenceStateBeforeLine,
   getLineEnd,
   getLineStart,
@@ -118,14 +119,12 @@ function getFenceEdit(value, selectionStart) {
   const beforeCursor = value.slice(lineStart, selectionStart);
   const afterCursor = value.slice(selectionStart, lineEnd);
   const fenceBeforeLine = getFenceStateBeforeLine(value, lineStart);
-  const container = getBlockquotePrefix(beforeCursor);
-  const openingFence = beforeCursor.slice(container.length)
-    .match(/^([ ]{0,3})(`{3,}|~{3,})([^`]*)$/);
+  const { container, marker, closesFence } = getFenceLine(beforeCursor, fenceBeforeLine);
 
-  if (!fenceBeforeLine && openingFence && !afterCursor.trim()) {
-    const [, indentation, marker] = openingFence;
-    const linePrefix = `${container}${indentation}`;
-    const insertion = `\n${linePrefix}\n${linePrefix}${marker}`;
+  if (!fenceBeforeLine && marker && !afterCursor.trim()) {
+    const linePrefix = `${container}${marker.indentation}`;
+    const delimiter = marker.character.repeat(marker.length);
+    const insertion = `\n${linePrefix}\n${linePrefix}${delimiter}`;
     const cursor = selectionStart + 1 + linePrefix.length;
     return {
       value: value.slice(0, selectionStart) + insertion + value.slice(lineEnd),
@@ -134,21 +133,10 @@ function getFenceEdit(value, selectionStart) {
     };
   }
 
-  if (!fenceBeforeLine) return null;
+  if (!fenceBeforeLine || closesFence) return null;
 
-  const closingContainer = getBlockquotePrefix(beforeCursor);
-  const closingFence = beforeCursor.slice(closingContainer.length)
-    .match(/^([ ]{0,3})(`{3,}|~{3,})[ \t]*$/);
-  if (
-    closingFence &&
-    closingContainer === fenceBeforeLine.container &&
-    closingFence[2][0] === fenceBeforeLine.character &&
-    closingFence[2].length >= fenceBeforeLine.length
-  ) return null;
-
-  const lineContainer = getBlockquotePrefix(beforeCursor);
-  const indentation = beforeCursor.slice(lineContainer.length).match(/^[ \t]*/)[0];
-  const linePrefix = `${lineContainer}${indentation}`;
+  const indentation = beforeCursor.slice(container.length).match(/^[ \t]*/)[0];
+  const linePrefix = `${container}${indentation}`;
   const followingWhitespace = afterCursor.match(/^[ \t]*/)[0].length;
   const insertion = `\n${linePrefix}`;
   const cursor = selectionStart + insertion.length;

@@ -109,6 +109,13 @@ test("Enter closes fences and preserves indentation inside them", () => {
     selectionStart: 8,
     selectionEnd: 8
   });
+
+  const tildeFence = "~~~foo`bar";
+  assert.deepEqual(getMarkdownAutocompleteEdit(tildeFence, tildeFence.length, tildeFence.length), {
+    value: `${tildeFence}\n\n~~~`,
+    selectionStart: tildeFence.length + 1,
+    selectionEnd: tildeFence.length + 1
+  });
 });
 
 test("list-looking lines inside fences remain literal code", () => {
@@ -117,6 +124,56 @@ test("list-looking lines inside fences remain literal code", () => {
     selectionStart: 11,
     selectionEnd: 11
   });
+});
+
+test("Enter continues a list after a triple-backtick inline code span", () => {
+  const value = "```inline```\n- item";
+  const continued = `${value}\n- `;
+  assert.deepEqual(getMarkdownAutocompleteEdit(value, value.length, value.length), {
+    value: continued,
+    selectionStart: continued.length,
+    selectionEnd: continued.length
+  });
+});
+
+test("Enter resumes list continuation on the first line outside a quoted fence", () => {
+  for (const { fence, item, continuation } of [
+    { fence: "> ```js\n> code", item: "- item", continuation: "- " },
+    { fence: "> > ```js\n> > code", item: "> - item", continuation: "> - " },
+    { fence: "> > ```js\n>>code\n>>```", item: "> > - item", continuation: "> > - " }
+  ]) {
+    const value = `${fence}\n${item}`;
+    const continued = `${value}\n${continuation}`;
+    assert.deepEqual(getMarkdownAutocompleteEdit(value, value.length, value.length), {
+      value: continued,
+      selectionStart: continued.length,
+      selectionEnd: continued.length
+    });
+  }
+});
+
+test("Enter treats a list inside a quote-scoped fence as code", () => {
+  const value = "> > ```js\n> > > ```\n>>\n>> - code";
+  const continued = `${value}\n>> `;
+  assert.deepEqual(getMarkdownAutocompleteEdit(value, value.length, value.length), {
+    value: continued,
+    selectionStart: continued.length,
+    selectionEnd: continued.length
+  });
+});
+
+test("Enter inside a fence does not copy quote markers beyond the fence depth", () => {
+  for (const { value, continuation } of [
+    { value: "```sh\n> echo hi", continuation: "" },
+    { value: "> ```md\n> > literal", continuation: "> " }
+  ]) {
+    const continued = `${value}\n${continuation}`;
+    assert.deepEqual(getMarkdownAutocompleteEdit(value, value.length, value.length), {
+      value: continued,
+      selectionStart: continued.length,
+      selectionEnd: continued.length
+    });
+  }
 });
 
 test("Enter inside inline code does not continue surrounding Markdown", () => {
