@@ -196,6 +196,25 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn editor_rejects_legacy_prefix_without_sending_a_challenge() {
+        let (mut editor, mut bridge) = tokio::io::duplex(256);
+        // Send only the prefix of a legacy hex token. The editor should
+        // reject the connection without waiting for a complete hello.
+        bridge.write_all(&[b'a'; PROTOCOL.len()]).await.unwrap();
+        let error = tokio::time::timeout(
+            CONNECTION_TIMEOUT,
+            authenticate_bridge(&mut editor, &TEST_SECRET),
+        )
+        .await
+        .unwrap()
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+
+        drop(editor);
+        assert_eq!(bridge.read(&mut [0]).await.unwrap(), 0);
+    }
+
     #[test]
     fn proofs_are_bound_to_both_nonces_and_the_senders_role() {
         let client = [1; 32];

@@ -359,6 +359,7 @@ async fn serve_local_connections(
                 let mut stream = match connection {
                     Ok((stream, _)) => {
                         accept_retry_delay = INITIAL_ACCEPT_RETRY_DELAY;
+                        let _ = stream.set_nodelay(true);
                         stream
                     }
                     Err(error) => {
