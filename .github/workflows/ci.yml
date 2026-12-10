@@ -104,7 +104,7 @@ jobs:
         with:
           workspaces: ./src-tauri -> target
 
-      - name: Test workspace grants and Windows path aliases
+      - name: Test workspace grants, Windows path aliases, and MCP
         shell: pwsh
         run: ./scripts/test-windows-workspaces.ps1
 

@@ -50,6 +50,12 @@ installed executable. For AppImage installations, the dialog uses the outer
 Moving or reinstalling Scratchpad at a different location requires updating
 the command.
 
+After upgrading from v1.1.0, restart Scratchpad and enable agent access before
+reconnecting your client. Scratchpad creates the new credential automatically.
+Keep the existing command and `--mcp-stdio` argument if the installation path
+is the same. If your client launches a separate copy of Scratchpad, update
+that copy or point the client at the updated installation.
+
 The client launches a background instance of the same binary. This instance
 does not open a window, load note storage, or automatically enable access. It
 relays MCP messages to the open editor, which owns the current collection.
@@ -336,17 +342,17 @@ debounce has not saved them yet. Switching collections updates what the
 server exposes.
 
 The background instance connects to an internal TCP channel on
-`127.0.0.1:39393`. This is not an HTTP endpoint. Each connection must authenticate
-before MCP messages are accepted. Scratchpad manages the secret in its app
-configuration directory; clients do not need it in their configuration. On
-Unix it is created with owner-only permissions. Authentication is bounded by a
-timeout, and the app limits simultaneous connections and incoming messages
-(256 KiB per message). The fixed port is shared by development and release
-builds, so only one editor can enable agent access at a time; their token files
-remain profile-specific. The channel cannot be reached directly from another
-computer, but processes running as your user can
-still obtain local app data. The menu toggle grants access to local agents as
-a group; there are no separate permissions per client.
+`127.0.0.1:39393`. The editor and background instance authenticate each other
+with a fresh challenge and HMAC-SHA-256 before forwarding MCP messages. The
+shared secret stays in the app configuration directory. On Unix it is created
+with owner-only permissions. Authentication is bounded by a timeout, and the
+app limits simultaneous connections and incoming messages (256 KiB per
+message). The fixed port is shared by development and release builds, so only
+one editor can enable agent access at a time. Each profile has its own secret.
+The channel cannot be reached directly from another computer, but processes
+running as your user can still obtain local app data. The menu toggle grants
+access to local agents as a group; there are no separate permissions per
+client.
 
 Scratchpad itself does not send notes anywhere. The agent or MCP client you
 connect can send tool results—including note contents—to its model provider.
