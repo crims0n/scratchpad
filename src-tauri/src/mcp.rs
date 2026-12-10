@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::collections::{HashMap, HashSet};
-use std::fs;
-use std::path::Path;
 use std::sync::{Arc, RwLock};
 
 use rmcp::handler::server::router::tool::ToolRouter;
@@ -17,7 +15,6 @@ use rmcp::{
     tool, tool_handler, tool_router, ErrorData as McpError, RoleServer, ServerHandler, ServiceExt,
 };
 use serde::{Deserialize, Deserializer, Serialize};
-use subtle::ConstantTimeEq;
 use tauri::{Emitter, Manager};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -27,8 +24,11 @@ use uuid::Uuid;
 
 use crate::{Folder, Note};
 
+mod auth;
+
+use auth::{Secret, SECRET_FILE_NAME};
+
 const MCP_PORT: u16 = 39_393;
-const MCP_TOKEN_FILE_NAME: &str = "scratchpad-mcp-token";
 const CONNECTION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 const INITIAL_ACCEPT_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(25);
 const MAX_ACCEPT_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(1);
@@ -283,12 +283,13 @@ pub(crate) async fn start_mcp_server(
                 "Could not enable agent access on port {MCP_PORT}. Another application may be using it: {error}"
             )
         })?;
-    let token_path = app
+    let secret_path = app
         .path()
         .app_config_dir()
         .map_err(|error| format!("Could not resolve the app configuration directory: {error}"))?
-        .join(MCP_TOKEN_FILE_NAME);
-    let token = load_or_create_token(&token_path)?;
+        .join(SECRET_FILE_NAME);
+    let secret = auth::load_or_create_secret(&secret_path)
+        .map_err(|error| format!("Could not load or create the MCP access secret: {error}"))?;
     {
         let snapshot = state.snapshot.read().map_err(|e| e.to_string())?;
         *snapshot.writes.app.write().map_err(|e| e.to_string())? = Some(app);
@@ -302,7 +303,7 @@ pub(crate) async fn start_mcp_server(
     let task = tokio::spawn(serve_local_connections(
         listener,
         state.snapshot.clone(),
-        token,
+        secret,
         cancellation.clone(),
     ));
     *running = Some(RunningServer {
@@ -340,11 +341,11 @@ pub(crate) async fn stop_mcp_server(state: tauri::State<'_, McpState>) -> Result
 
 // The editor owns the live snapshot. Each headless invocation relays its stdio
 // stream over this authenticated loopback channel, without reading note files
-// or launching another editor. The token never enters client configuration.
+// or launching another editor. The secret never enters client configuration.
 async fn serve_local_connections(
     listener: TcpListener,
     snapshot: SharedSnapshot,
-    token: String,
+    secret: Secret,
     cancellation: CancellationToken,
 ) {
     let mut sessions = JoinSet::new();
@@ -358,6 +359,7 @@ async fn serve_local_connections(
                 let mut stream = match connection {
                     Ok((stream, _)) => {
                         accept_retry_delay = INITIAL_ACCEPT_RETRY_DELAY;
+                        let _ = stream.set_nodelay(true);
                         stream
                     }
                     Err(error) => {
@@ -378,19 +380,12 @@ async fn serve_local_connections(
                     }
                 };
                 let snapshot = snapshot.clone();
-                let token = token.clone();
                 let session_cancellation = cancellation.child_token();
                 sessions.spawn(async move {
-                    let authenticate = tokio::time::timeout(CONNECTION_TIMEOUT, async {
-                        let mut supplied = [0u8; 65];
-                        stream.read_exact(&mut supplied).await?;
-                        if supplied[64] != b'\n'
-                            || !bool::from(supplied[..64].ct_eq(token.as_bytes()))
-                        {
-                            return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
-                        }
-                        stream.write_all(&[1]).await
-                    });
+                    let authenticate = tokio::time::timeout(
+                        CONNECTION_TIMEOUT,
+                        auth::authenticate_bridge(&mut stream, &secret),
+                    );
                     let authenticated = tokio::select! {
                         result = authenticate => result,
                         _ = session_cancellation.cancelled() => return,
@@ -572,16 +567,19 @@ impl<R: AsyncRead + Unpin> AsyncRead for BoundedMessageReader<R> {
 
 /// Run the installed executable as an MCP stdio subprocess, without Tauri UI.
 pub fn run_mcp_stdio(identifier: &str) -> Result<(), String> {
-    let token_path = mcp_token_path(identifier)?;
-    let token = fs::read_to_string(token_path)
-        .map_err(|_| "Open Scratchpad and enable agent access before connecting".to_string())?;
-    let token = validate_token(token.trim())?;
+    let secret_path = mcp_secret_path(identifier)?;
+    let secret = auth::load_secret(&secret_path).map_err(|error| match error.kind() {
+        std::io::ErrorKind::NotFound => {
+            "Open Scratchpad and enable agent access before connecting".to_string()
+        }
+        _ => format!("Could not read the MCP access secret: {error}"),
+    })?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|error| format!("Could not start the MCP runtime: {error}"))?;
     let result = runtime.block_on(async {
-        let stream = connect_to_editor(("127.0.0.1", MCP_PORT), token).await?;
+        let stream = connect_to_editor(("127.0.0.1", MCP_PORT), &secret).await?;
         relay_stdio(stream, tokio::io::stdin(), tokio::io::stdout())
             .await
             .map_err(|_| {
@@ -594,25 +592,21 @@ pub fn run_mcp_stdio(identifier: &str) -> Result<(), String> {
     result
 }
 
-fn mcp_token_path(identifier: &str) -> Result<std::path::PathBuf, String> {
+fn mcp_secret_path(identifier: &str) -> Result<std::path::PathBuf, String> {
     Ok(dirs::config_dir()
         .ok_or_else(|| "Could not resolve the app configuration directory".to_string())?
         .join(identifier)
-        .join(MCP_TOKEN_FILE_NAME))
+        .join(SECRET_FILE_NAME))
 }
 
 async fn connect_to_editor(
     address: impl tokio::net::ToSocketAddrs,
-    token: &str,
+    secret: &Secret,
 ) -> Result<TcpStream, String> {
     tokio::time::timeout(CONNECTION_TIMEOUT, async {
         let mut stream = TcpStream::connect(address).await?;
         stream.set_nodelay(true)?;
-        stream.write_all(token.as_bytes()).await?;
-        stream.write_all(b"\n").await?;
-        if stream.read_u8().await? != 1 {
-            return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
-        }
+        auth::authenticate_editor(&mut stream, secret).await?;
         Ok::<_, std::io::Error>(stream)
     })
     .await
@@ -642,60 +636,6 @@ async fn relay_stdio(
             }
         } => result,
     }
-}
-
-fn load_or_create_token(path: &Path) -> Result<String, String> {
-    match fs::read_to_string(path) {
-        Ok(token) => validate_token(token.trim()).map(str::to_owned),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            let parent = path
-                .parent()
-                .ok_or_else(|| "The MCP token path has no parent directory".to_string())?;
-            fs::create_dir_all(parent).map_err(|error| {
-                format!("Could not create the app configuration directory: {error}")
-            })?;
-            let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
-            write_private_token(path, &token)?;
-            Ok(token)
-        }
-        Err(error) => Err(format!("Could not read the MCP access token: {error}")),
-    }
-}
-
-fn validate_token(token: &str) -> Result<&str, String> {
-    if token.len() == 64 && token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        Ok(token)
-    } else {
-        Err("The saved MCP access token is invalid".into())
-    }
-}
-
-#[cfg(unix)]
-fn write_private_token(path: &Path, token: &str) -> Result<(), String> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
-        .map_err(|error| format!("Could not create the MCP access token: {error}"))?;
-    file.write_all(token.as_bytes())
-        .map_err(|error| format!("Could not save the MCP access token: {error}"))
-}
-
-#[cfg(not(unix))]
-fn write_private_token(path: &Path, token: &str) -> Result<(), String> {
-    use std::io::Write;
-
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .map_err(|error| format!("Could not create the MCP access token: {error}"))?;
-    file.write_all(token.as_bytes())
-        .map_err(|error| format!("Could not save the MCP access token: {error}"))
 }
 
 #[derive(Debug, Serialize, serde::Deserialize, schemars::JsonSchema)]
@@ -1694,7 +1634,6 @@ impl ServerHandler for ScratchpadServer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
     use tokio::io::{AsyncBufReadExt, BufReader};
 
     fn snapshot() -> Snapshot {
@@ -2041,8 +1980,8 @@ mod tests {
     #[tokio::test]
     async fn local_channel_rejects_invalid_authentication() {
         let (address, _, cancellation, task) = start_test_server().await;
-        assert!(connect_to_editor(address, &"b".repeat(64)).await.is_err());
-        let connection = connect_to_editor(address, &"a".repeat(64)).await;
+        assert!(connect_to_editor(address, &[2; 32]).await.is_err());
+        let connection = connect_to_editor(address, &TEST_SECRET).await;
         assert!(connection.is_ok());
         cancellation.cancel();
         task.await.unwrap();
@@ -2071,7 +2010,7 @@ mod tests {
     #[tokio::test]
     async fn stdio_relay_discovers_tools_reads_live_edits_and_stops_with_editor() {
         let (address, snapshot, cancellation, server) = start_test_server().await;
-        let stream = connect_to_editor(address, &"a".repeat(64)).await.unwrap();
+        let stream = connect_to_editor(address, &TEST_SECRET).await.unwrap();
         let (client, child) = tokio::io::duplex(64 * 1024);
         let (input, output) = tokio::io::split(child);
         let bridge = tokio::spawn(relay_stdio(stream, input, output));
@@ -2258,7 +2197,7 @@ mod tests {
         );
 
         // A second client does not steal the first client's session.
-        let second = connect_to_editor(address, &"a".repeat(64)).await.unwrap();
+        let second = connect_to_editor(address, &TEST_SECRET).await.unwrap();
         drop(second);
         cancellation.cancel();
         server.await.unwrap();
@@ -2267,13 +2206,13 @@ mod tests {
             .unwrap()
             .unwrap()
             .unwrap();
-        assert!(connect_to_editor(address, &"a".repeat(64)).await.is_err());
+        assert!(connect_to_editor(address, &TEST_SECRET).await.is_err());
     }
 
     #[tokio::test]
     async fn stdio_relay_exits_on_client_eof() {
         let (address, _, cancellation, server) = start_test_server().await;
-        let stream = connect_to_editor(address, &"a".repeat(64)).await.unwrap();
+        let stream = connect_to_editor(address, &TEST_SECRET).await.unwrap();
         tokio::time::timeout(
             CONNECTION_TIMEOUT,
             relay_stdio(stream, tokio::io::empty(), tokio::io::sink()),
@@ -2288,7 +2227,7 @@ mod tests {
     #[tokio::test]
     async fn modern_notification_listener_is_acknowledged_over_stdio() {
         let (address, _, cancellation, server) = start_test_server().await;
-        let stream = connect_to_editor(address, &"a".repeat(64)).await.unwrap();
+        let stream = connect_to_editor(address, &TEST_SECRET).await.unwrap();
         let mut client = BufReader::new(stream);
         send_json(&mut client, serde_json::json!({
             "jsonrpc":"2.0", "id":"listen-test", "method":"subscriptions/listen",
@@ -2334,6 +2273,8 @@ mod tests {
         server.await.unwrap();
     }
 
+    const TEST_SECRET: Secret = [1; 32];
+
     async fn start_test_server() -> (
         std::net::SocketAddr,
         SharedSnapshot,
@@ -2347,7 +2288,7 @@ mod tests {
         let task = tokio::spawn(serve_local_connections(
             listener,
             snapshot.clone(),
-            "a".repeat(64),
+            TEST_SECRET,
             cancellation.clone(),
         ));
         (address, snapshot, cancellation, task)
@@ -2372,35 +2313,14 @@ mod tests {
     }
 
     #[test]
-    fn mcp_token_path_uses_the_supplied_identifier() {
+    fn mcp_secret_path_uses_the_supplied_identifier() {
         let identifier = "io.github.crims0n.scratchpad.beta";
         assert_eq!(
-            mcp_token_path(identifier).unwrap(),
+            mcp_secret_path(identifier).unwrap(),
             dirs::config_dir()
                 .unwrap()
                 .join(identifier)
-                .join(MCP_TOKEN_FILE_NAME)
+                .join(SECRET_FILE_NAME)
         );
-    }
-
-    #[test]
-    fn creates_and_reuses_a_private_token() {
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock should be after Unix epoch")
-            .as_nanos();
-        let directory = std::env::temp_dir().join(format!(
-            "scratchpad-mcp-token-{}-{unique}",
-            std::process::id()
-        ));
-        let path = directory.join("token");
-
-        let first = load_or_create_token(&path).expect("token should be created");
-        let second = load_or_create_token(&path).expect("token should be reused");
-        assert_eq!(first, second);
-        assert_eq!(first.len(), 64);
-
-        std::fs::remove_file(path).expect("temporary token should be removable");
-        std::fs::remove_dir(directory).expect("temporary directory should be removable");
     }
 }

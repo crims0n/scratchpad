@@ -29,3 +29,6 @@ if ($LASTEXITCODE -ne 0) { throw 'Could not embed the test activation manifest.'
 
 & $testExecutable 'workspace::tests'
 if ($LASTEXITCODE -ne 0) { throw 'Windows workspace tests failed.' }
+
+& $testExecutable 'mcp::'
+if ($LASTEXITCODE -ne 0) { throw 'Windows MCP tests failed.' }

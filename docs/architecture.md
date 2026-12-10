@@ -108,11 +108,11 @@ flowchart TD
     Queue -->|Result| Server
 ```
 
-The stdio subprocess does not load note storage or create an editor window. It reads the profile's token and relays to the running editor at `127.0.0.1:39393`; this is not HTTP. The fixed port is shared across profiles, while token locations are profile-specific. Only one app can enable agent access at a time.
+The stdio subprocess reads the profile's secret and connects to the running editor at `127.0.0.1:39393` without opening a window or loading note storage. Both sides verify HMAC-SHA-256 challenge responses before the subprocess relays MCP messages. The secret stays in the profile's configuration directory. The fixed port is shared across profiles, so only one app can enable agent access at a time.
 
 Access is off on launch. Every time it starts, five reads are enabled and eight writes disabled. Permissions apply to all connected clients; changes are checked again before queued writes start. Reads use snapshots that include unsaved edits. Existing-item writes require live revisions; retry receipts prevent reapplying the same request. A successful collection change/replacement or restart invalidates the old collection ID. Canceled/failed switch attempts do not.
 
-The token and local authentication are not protection from arbitrary processes running as the same user. Clients may send returned content to their model provider. Full schemas, limits, retry semantics, and client examples are in the [MCP reference](mcp.md).
+Unsandboxed processes running as the same user can still access the profile's secret and local data. Clients may send returned content to their model provider. Full schemas, limits, retry semantics, and client examples are in the [MCP reference](mcp.md).
 
 ## Rendering and native command boundaries
 
