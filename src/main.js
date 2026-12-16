@@ -341,6 +341,34 @@ let highlightSettledRedrawTimer = null;
 let highlightResizeObserver = null;
 let nativeWindowResizeUnlisten = null;
 let nativeAboutUnlisten = null;
+// Sidebar search scans every note's title and content, so it waits for a
+// pause in typing; clearing the search applies at once.
+const SIDEBAR_SEARCH_DEBOUNCE_MS = 150;
+let sidebarSearchTimer = null;
+let pageExited = false;
+const pageExitReleases = new Set();
+
+// Native listeners live in the backend until they are unlistened, and an
+// observer keeps its targets until disconnected. Release them when the page
+// goes away; one registered after that (its await outlived the page) is
+// released at once.
+function releaseOnPageExit(release) {
+  if (typeof release !== "function") return release;
+  if (pageExited) {
+    try { release(); } catch (error) { console.error("Failed to release a listener", error); }
+    return null;
+  }
+  pageExitReleases.add(release);
+  return release;
+}
+
+function releasePageListeners() {
+  pageExited = true;
+  for (const release of pageExitReleases) {
+    try { release(); } catch (error) { console.error("Failed to release a listener", error); }
+  }
+  pageExitReleases.clear();
+}
 let dbSaveQueue = Promise.resolve();
 const dirtyWorkspaceNotes = new Map();
 let workspaceEditGeneration = 0;
@@ -714,15 +742,13 @@ async function loadRememberedWorkspacePath() {
 async function init() {
   // 1. Localize shortcut labels and attach event listeners immediately.
   applyPlatformShortcutLabels();
+  window.addEventListener("pagehide", releasePageListeners, { once: true });
   attachEventListeners();
   const updateChecker = createUpdateUi({
     document, invoke, storage: webStorage,
     closeAbout: closeAboutModal
   });
-  window.addEventListener("pagehide", () => {
-    updateChecker.dispose();
-    nativeAboutUnlisten?.();
-  }, { once: true });
+  releaseOnPageExit(() => updateChecker.dispose());
   await registerNativeAboutHandler();
   await registerCloseHandler();
   await registerWindowResizeHandler();
@@ -1526,6 +1552,10 @@ function renderNoteSection({ id, name, sectionNotes, folder = null, acceptNotes 
 }
 
 function renderNoteList(filter = "") {
+  // Any render uses the search text as it is now, so a pending debounced one
+  // has nothing left to do.
+  clearTimeout(sidebarSearchTimer);
+  sidebarSearchTimer = null;
   noteList.innerHTML = "";
   const query = filter.trim().toLocaleLowerCase();
   const filteredNotes = notes.filter((note) => (
@@ -1699,7 +1729,7 @@ async function registerCloseHandler() {
 
   try {
     const appWindow = getCurrentWindow();
-    await appWindow.onCloseRequested(async (event) => {
+    const unlistenClose = await appWindow.onCloseRequested(async (event) => {
       if (isClosing) return;
 
       event.preventDefault();
@@ -1731,6 +1761,7 @@ async function registerCloseHandler() {
         showNotification("Could not close Scratchpad");
       }
     });
+    releaseOnPageExit(unlistenClose);
     // AppKit waits for this request's explicit reply; it must not destroy the
     // window or veto a system logout/restart before persistence has finished.
     const listen = window.__TAURI__?.event?.listen;
@@ -1821,9 +1852,9 @@ async function registerWindowResizeHandler() {
     const appWindow = getCurrentWindow();
     if (typeof appWindow.onResized !== "function") return;
 
-    nativeWindowResizeUnlisten = await appWindow.onResized(() => {
+    nativeWindowResizeUnlisten = releaseOnPageExit(await appWindow.onResized(() => {
       scheduleFindHighlightRedraw(80);
-    });
+    }));
   } catch (error) {
     console.error("Failed to register the native highlight resize handler", error);
   }
@@ -1834,7 +1865,7 @@ async function registerNativeAboutHandler() {
   if (typeof listen !== "function") return;
 
   try {
-    nativeAboutUnlisten = await listen("scratchpad-open-about", openAboutModal);
+    nativeAboutUnlisten = releaseOnPageExit(await listen("scratchpad-open-about", openAboutModal));
   } catch (error) {
     console.error("Failed to register the native About menu handler", error);
   }
@@ -2285,6 +2316,7 @@ async function ensureMcpWriteListener() {
       console.error("Could not deliver MCP write result; client can retry its requestId", error);
     }
   });
+  releaseOnPageExit(mcpWriteListener);
 }
 
 async function toggleMcpAccess() {
@@ -2956,6 +2988,8 @@ function attachEventListeners() {
     });
     highlightResizeObserver.observe(editorWrapper);
     highlightResizeObserver.observe(previewWrapper);
+    const observer = highlightResizeObserver;
+    releaseOnPageExit(() => observer.disconnect());
   }
 
   // Sidebar toggle
@@ -2977,7 +3011,16 @@ function attachEventListeners() {
 
   // Search filter
   searchInput.addEventListener("input", (e) => {
-    renderNoteList(e.target.value);
+    clearTimeout(sidebarSearchTimer);
+    sidebarSearchTimer = null;
+    if (!e.target.value.trim()) {
+      renderNoteList(e.target.value);
+      return;
+    }
+    sidebarSearchTimer = setTimeout(() => {
+      sidebarSearchTimer = null;
+      renderNoteList(searchInput.value);
+    }, SIDEBAR_SEARCH_DEBOUNCE_MS);
   });
 
   // Layout mode controls
