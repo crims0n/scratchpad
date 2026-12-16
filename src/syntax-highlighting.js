@@ -156,8 +156,13 @@ function buildMarkdownClasses(text) {
     paintMatches(line, offset, /!?\[[^\]\n]*\]\([^\n)]*\)/g, "syntax-link", classes);
     paintMatches(line, offset, /!?\[[^\]\n]+\]\[[^\]\n]*\]/g, "syntax-link", classes);
     paintMatches(line, offset, /<https?:\/\/[^>\n]+>/g, "syntax-link", classes);
-    paintMatches(line, offset, /(?:\*\*|__|~~)(?=\S).+?\S(?:\*\*|__|~~)/g, "syntax-emphasis", classes);
-    paintMatches(line, offset, /(?:\*|_)(?=\S)[^\n]*?\S(?:\*|_)/g, "syntax-emphasis", classes);
+    // Each delimiter closes only itself, content may be a single character,
+    // and underscores never open or close inside a word (snake_case_names).
+    paintMatches(line, offset, /\*\*(?=[^\s*])(?:[^\n]*?\S)?\*\*/g, "syntax-emphasis", classes);
+    paintMatches(line, offset, /~~(?=[^\s~])(?:[^\n]*?\S)?~~/g, "syntax-emphasis", classes);
+    paintMatches(line, offset, /(?<![\p{L}\p{N}_])__(?=[^\s_])(?:[^\n]*?\S)?__(?![\p{L}\p{N}_])/gu, "syntax-emphasis", classes);
+    paintMatches(line, offset, /\*(?=[^\s*])(?:[^\n]*?\S)?\*/g, "syntax-emphasis", classes);
+    paintMatches(line, offset, /(?<![\p{L}\p{N}_])_(?=[^\s_])(?:[^\n]*?\S)?_(?![\p{L}\p{N}_])/gu, "syntax-emphasis", classes);
 
     offset += lineWithBreak.length;
   }
