@@ -361,6 +361,7 @@ const currentFolderRevision = folder => folderRevision(folder, mcpCollectionId);
 let mcpWriteListener = null;
 let mcpCollectionId = window.crypto.randomUUID();
 let activeCollectionTransition = null;
+let isCollectionReady = false;
 let isWorkspaceSwitching = false;
 let isClosePending = false;
 let nativeQuitRequestId = null;
@@ -706,6 +707,8 @@ async function loadRememberedWorkspacePath() {
 async function init() {
   // 1. Localize shortcut labels and attach event listeners immediately.
   applyPlatformShortcutLabels();
+  setSaveStatus("Loading notes…", "Scratchpad is loading the initial collection", false);
+  refreshEditorAvailability();
   attachEventListeners();
   const updateChecker = createUpdateUi({
     document, invoke, storage: webStorage,
@@ -737,27 +740,27 @@ async function init() {
   // 4. Check if a native workspace preference is configured. Existing
   // localStorage preferences are migrated once for origin-independent startup.
   const rememberedWorkspace = await loadRememberedWorkspacePath();
-  if (rememberedWorkspace.path && window.__TAURI__) {
-    activeDbPath = rememberedWorkspace.path;
+  const dbPath = rememberedWorkspace.path;
+  if (dbPath && window.__TAURI__) {
     try {
       // Load serially because both commands ensure/migrate the SQLite schema.
       // Two first-open migrations against the same older file must not race.
-      const dbNotes = await invoke("load_db_notes", { dbPath: activeDbPath });
+      const dbNotes = await invoke("load_db_notes", { dbPath });
       if (!Array.isArray(dbNotes)) {
         throw new Error("Workspace returned an unexpected notes response");
       }
-      const dbFoldersResult = await invoke("load_db_folders", { dbPath: activeDbPath });
+      const dbFoldersResult = await invoke("load_db_folders", { dbPath });
       if (!Array.isArray(dbFoldersResult)) {
         throw new Error("Workspace returned an unexpected folders response");
       }
       const dbFolders = normalizeFolders(dbFoldersResult);
-      const dbTrash = await loadWorkspaceTrash(activeDbPath);
+      const dbTrash = await loadWorkspaceTrash(dbPath);
       // Seeding deletes and rewrites the workspace's rows, so an unreadable
       // response must not be mistaken for an empty workspace.
       if (dbNotes.length > 0) {
         folders = dbFolders;
         notes = normalizePinnedNoteOrder(normalizeNoteFolderAssignments(dbNotes, folders));
-      } else if (dbFolders.length > 0 || dbTrash.length > 0 || await invoke("workspace_collection_initialized", { dbPath: activeDbPath })) {
+      } else if (dbFolders.length > 0 || dbTrash.length > 0 || await invoke("workspace_collection_initialized", { dbPath })) {
         notes = [];
         folders = dbFolders;
       } else {
@@ -769,7 +772,7 @@ async function init() {
           ? notes
           : [createNoteRecord(WELCOME_NOTE_TITLE, WELCOME_NOTE_CONTENT, null)];
         await invoke("save_workspace_db", {
-          dbPath: activeDbPath,
+          dbPath,
           notes: seedNotes,
           folders: seedFolders
         });
@@ -778,6 +781,7 @@ async function init() {
       }
       trash = dbTrash;
       trashNeedsSave = false;
+      activeDbPath = dbPath;
       refreshTrashUi();
       updateDbUiState(true);
     } catch (err) {
@@ -798,7 +802,11 @@ async function init() {
     }
   }
 
-  // 5. Create default note if none exist
+  // A close or quit requested during startup keeps the UI locked while pending.
+  if (activeCollectionTransition) await activeCollectionTransition.done;
+  isCollectionReady = true;
+
+  // 5. Create a default note for an uninitialized local collection.
   if (notes.length === 0 && !activeDbPath && !isLocalRecoveryBlocked() && localSnapshot.raw[LOCAL_NOTES_KEY] === null) {
     createNote(WELCOME_NOTE_TITLE, WELCOME_NOTE_CONTENT);
   } else {
@@ -1559,6 +1567,7 @@ function renderNoteList(filter = "") {
 // collection and nothing else, so a workspace session never writes over notes
 // it does not contain.
 function saveNotesToStorage({ noteId = activeNoteId, syncWorkspace = false } = {}) {
+  if (!isCollectionReady) return Promise.resolve(false);
   if (isLocalRecoveryBlocked()) {
     setRecoveryRequiredState();
     return Promise.resolve(false);
@@ -1675,7 +1684,7 @@ async function flushPendingSaves() {
 function persistLocalMirrorBeforePageExit() {
   // A workspace session has nothing to flush here, and writing would replace
   // the local-only collection with the workspace's notes.
-  if (activeDbPath || localCollection.blocked() || isCollectionBackupBusy) return;
+  if (!isCollectionReady || activeDbPath || localCollection.blocked() || isCollectionBackupBusy) return;
 
   const result = persistLocalCollection();
   if (!result.ok) {
@@ -1694,14 +1703,15 @@ async function registerCloseHandler() {
 
       event.preventDefault();
       if (isClosePending) return;
-      if (isCollectionTransitionBusy()) {
+      if (activeCollectionTransition) {
         showNotification("Finish or cancel the collection operation before closing");
         return;
       }
+      const shouldSave = isCollectionReady;
       const transition = beginCollectionTransition("close", "Close");
       if (!transition) return;
       await dbSaveQueue;
-      const saved = await flushPendingSaves();
+      const saved = !shouldSave || await flushPendingSaves();
       if (!saved) {
         setSaveFailedState();
         if (!await confirmDiscardUnsavedChanges("close")) {
@@ -1738,11 +1748,12 @@ async function registerCloseHandler() {
         // An already pending close may itself be stalled. Leave the native
         // watchdog armed rather than immediately canceling every retry.
         if (isClosePending || isClosing) return;
-        if (isCollectionTransitionBusy()) {
+        if (activeCollectionTransition) {
           showNotification("Finish or cancel the collection operation before quitting");
           await invoke("complete_native_quit", { requestId: id, saved: false });
           return;
         }
+        const shouldSave = isCollectionReady;
         const transition = beginCollectionTransition("close", "Quit");
         if (!transition) {
           await invoke("complete_native_quit", { requestId: id, saved: false });
@@ -1754,7 +1765,7 @@ async function registerCloseHandler() {
         try {
           await dbSaveQueue;
           if (nativeQuitRequestId !== id) return;
-          const saved = await flushPendingSaves();
+          const saved = !shouldSave || await flushPendingSaves();
           if (nativeQuitRequestId !== id) return;
           if (!saved) {
             setSaveFailedState();
@@ -3497,7 +3508,7 @@ function isLocalRecoveryBlocked() {
 }
 
 function isCollectionTransitionBusy() {
-  return isCollectionBackupBusy || isWorkspaceSwitching || isClosePending;
+  return !isCollectionReady || isCollectionBackupBusy || isWorkspaceSwitching || isClosePending;
 }
 
 function isCollectionMutationBlocked() {
@@ -3512,7 +3523,7 @@ function setCollectionTransitionFlag(kind, value) {
 }
 
 function beginCollectionTransition(kind, action) {
-  if (isCollectionTransitionBusy() || !finishPendingFolderEdit(action)) return null;
+  if (activeCollectionTransition || (!isCollectionReady && kind !== "close") || !finishPendingFolderEdit(action)) return null;
   let complete;
   const done = new Promise(resolve => { complete = resolve; });
   const transition = { kind, done, complete };
