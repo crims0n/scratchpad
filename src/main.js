@@ -2900,7 +2900,7 @@ function importFile() {
         if (file) return publish(file.title, file.content);
       })
       .catch((err) => {
-        alert("Unsupported File Format: " + err);
+        alert("Import failed: " + err);
         showNotification("Import failed");
       });
   } else {

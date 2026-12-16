@@ -47,7 +47,7 @@ pub fn ensure_export_destination(
         || crate::workspace::canonical_path(&source).is_ok_and(|source| source == destination)
     {
         return Err(
-            "Choose a backup file, not the open workspace or an active restore checkpoint".into(),
+            "Choose an export file, not the open workspace or an active restore checkpoint".into(),
         );
     }
     Ok(())

@@ -13,6 +13,7 @@ use tauri::{
 mod appstore_files;
 mod backup;
 mod file_export;
+mod file_import;
 #[cfg(target_os = "macos")]
 mod macos_quit;
 mod mcp;
@@ -392,9 +393,9 @@ fn write_text_export(
     workspaces: &Workspaces,
     kind: TextExportKind,
 ) -> Result<(), String> {
-    backup::ensure_export_destination(path, backup_directory, workspaces).map_err(|_| {
-        "Choose an export file, not the open workspace or an active restore checkpoint"
-    })?;
+    // Pass the real reason through; a missing folder or denied access is not a
+    // workspace conflict.
+    backup::ensure_export_destination(path, backup_directory, workspaces)?;
     match kind {
         TextExportKind::Note => file_export::export_note(path, content),
         TextExportKind::Recovery => file_export::export(path, content),
@@ -443,8 +444,11 @@ fn read_collection_backup() -> Result<Option<String>, String> {
     let path = rfd::FileDialog::new()
         .add_filter("Collection backup JSON", &["json"])
         .pick_file();
-    path.map(|path| fs::read_to_string(path).map_err(|error| error.to_string()))
-        .transpose()
+    path.map(|path| {
+        file_import::read_text_file(&path, file_import::MAX_BACKUP_BYTES)
+            .map_err(|error| error.to_string())
+    })
+    .transpose()
 }
 
 #[tauri::command]
@@ -509,7 +513,7 @@ fn has_local_recovery_copies(app: tauri::AppHandle) -> Result<bool, String> {
 }
 
 #[tauri::command]
-fn read_local_recovery_copies(app: tauri::AppHandle) -> Result<Vec<String>, String> {
+fn read_local_recovery_copies(app: tauri::AppHandle) -> Result<recovery::Copies, String> {
     recovery::read_copies(&recovery_directory(&app)?)
 }
 
@@ -562,9 +566,12 @@ fn import_file_native() -> Result<Option<ImportedFile>, String> {
             name.clone()
         };
 
-        let content = match std::fs::read_to_string(&path) {
+        let content = match file_import::read_text_file(&path, file_import::MAX_IMPORT_BYTES) {
             Ok(c) => c,
-            Err(_) => {
+            Err(file_import::ReadTextError::Other(message)) => {
+                return Err(format!("Could not import \"{name}\": {message}"));
+            }
+            Err(file_import::ReadTextError::NotText) => {
                 rfd::MessageDialog::new()
                     .set_title("Unsupported File Format")
                     .set_description(format!(
@@ -1547,14 +1554,15 @@ mod tests {
         let html = "<!DOCTYPE html><title>Résumé 日本語</title><p>note</p>";
         write_text_export(&target, html, &directory, &workspaces, TextExportKind::Note).unwrap();
         assert_eq!(std::fs::read_to_string(&target).unwrap(), html);
-        assert!(write_text_export(
+        let conflict = write_text_export(
             &workspace,
             html,
             &directory,
             &workspaces,
-            TextExportKind::Note
+            TextExportKind::Note,
         )
-        .is_err());
+        .unwrap_err();
+        assert!(conflict.starts_with("Choose an export file"), "{conflict}");
         assert!(write_text_export(
             &checkpoint,
             html,
@@ -1571,14 +1579,16 @@ mod tests {
             std::fs::read_to_string(&checkpoint).unwrap(),
             "checkpoint sentinel"
         );
-        assert!(write_text_export(
+        let missing = write_text_export(
             &directory.join("missing/note.html"),
             html,
             &directory,
             &workspaces,
-            TextExportKind::Note
+            TextExportKind::Note,
         )
-        .is_err());
+        .unwrap_err();
+        assert!(!missing.contains("Choose an export file"), "{missing}");
+        assert!(missing.contains("directory"), "{missing}");
         std::fs::remove_dir_all(&directory).unwrap();
     }
 
