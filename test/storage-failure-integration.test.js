@@ -1,0 +1,123 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import assert from "node:assert/strict";
+import test from "node:test";
+import { bootApp } from "./helpers/app-harness.js";
+
+const note = { id: "saved", title: "Saved note", content: "Keep this note", updatedAt: 1, isTitleLocked: true };
+let instance = 17800;
+
+async function boot(t, options) {
+  const app = await bootApp({ instance: ++instance, ...options });
+  t.after(() => {
+    app.dom.window.dispatchEvent(new app.dom.window.Event("pagehide"));
+    app.dom.window.close();
+  });
+  return app;
+}
+
+function failStorage(t, window, method, keys, errorName) {
+  const prototype = window.Storage.prototype;
+  const original = prototype[method];
+  return t.mock.method(prototype, method, function (key, ...args) {
+    if (keys.includes(key)) throw new window.DOMException("Storage unavailable", errorName);
+    return original.call(this, key, ...args);
+  });
+}
+
+test("startup still applies the theme and layout and loads notes when preference writes fail", async t => {
+  const app = await boot(t, {
+    storage: { scratchpad_notes: [note], scratchpad_active_theme: "default-light", scratchpad_layout_mode: "split" },
+    beforeBoot: window => failStorage(t, window, "setItem",
+      ["scratchpad_active_theme", "color-scheme", "scratchpad_layout_mode"], "QuotaExceededError")
+  });
+  const { document } = app.dom.window;
+  assert.deepEqual(app.sidebarTitles(), [note.title]);
+  assert.ok(document.documentElement.classList.contains("theme-light"));
+  assert.ok(document.getElementById("app").classList.contains("mode-split"));
+});
+
+test("unreadable legacy and display preferences still allow the remembered native workspace to load", async t => {
+  const legacyPath = "/fixture/legacy.sqlite";
+  const workspacePath = "/fixture/native.sqlite";
+  let failedRead;
+  const app = await boot(t, {
+    storage: { scratchpad_notes: [note], scratchpad_active_db: legacyPath,
+      scratchpad_editor_zoom: "1.4", scratchpad_active_theme: "default-light" },
+    handlers: { load_workspace_preference: () => workspacePath,
+      load_db_notes: () => [{ ...note, title: "Workspace note" }] },
+    beforeBoot: window => {
+      failedRead = failStorage(t, window, "getItem",
+        ["scratchpad_active_db", "scratchpad_editor_zoom", "scratchpad_active_theme"], "SecurityError");
+    }
+  });
+  assert.deepEqual(app.invocations.find(call => call.command === "load_workspace_preference").args,
+    { legacyStorageUnavailable: true });
+  assert.deepEqual(app.sidebarTitles(), ["Workspace note"]);
+  assert.ok(app.dom.window.document.documentElement.classList.contains("theme-dark"));
+  failedRead.mock.restore();
+  assert.equal(app.storage.getItem("scratchpad_active_db"), legacyPath);
+  assert.equal(app.storage.getItem("scratchpad_active_theme"), "default-light");
+});
+
+test("an unreadable theme library keeps the stored selection and rejects imports that would overwrite it", async t => {
+  const original = [{ id: "custom-saved", name: "Saved", background: "#101010", foreground: "#efefef" }];
+  let failedRead;
+  const app = await boot(t, {
+    storage: { scratchpad_notes: [note], scratchpad_custom_themes: original, scratchpad_active_theme: original[0].id },
+    handlers: { import_file_native: () => ({ title: "new.json",
+      content: JSON.stringify({ name: "New theme", background: "#111111", foreground: "#fefefe" }) }) },
+    beforeBoot: window => {
+      failedRead = failStorage(t, window, "getItem", ["scratchpad_custom_themes"], "SecurityError");
+    }
+  });
+  assert.ok(app.dom.window.document.documentElement.classList.contains("theme-dark"));
+  assert.equal(app.storage.getItem("scratchpad_active_theme"), original[0].id);
+  app.click("theme-import-btn");
+  await app.settle();
+  const alert = app.invocations.find(call => call.command === "show_alert_dialog");
+  assert.match(alert?.args.message, /Could not read saved themes/);
+  failedRead.mock.restore();
+  assert.deepEqual(app.read("scratchpad_custom_themes"), original);
+});
+
+for (const mode of ["local", "workspace"]) {
+  test(`New Note saves and renders in ${mode} mode when collapsed-folder persistence fails`, async t => {
+    const workspacePath = "/fixture/notes.sqlite";
+    const handlers = mode === "workspace"
+      ? { load_workspace_preference: () => workspacePath, load_db_notes: () => [note] } : {};
+    const app = await boot(t, {
+      storage: { scratchpad_notes: [note], scratchpad_collapsed_folders: ["__unfiled__"] }, handlers,
+      beforeBoot: window => {
+        failStorage(t, window, "setItem", ["scratchpad_collapsed_folders"], "QuotaExceededError");
+        if (mode === "workspace") {
+          failStorage(t, window, "removeItem", ["scratchpad_active_db"], "SecurityError");
+        }
+      }
+    });
+    app.click("new-note-btn");
+    await app.settle();
+    assert.ok(app.sidebarTitles().includes("Untitled Scratchpad"));
+    const saved = mode === "workspace"
+      ? app.invocations.find(call => call.command === "save_workspace_db")?.args.notes
+      : app.read("scratchpad_notes");
+    assert.equal(saved?.length, 2);
+    assert.equal(saved.find(candidate => candidate.id !== note.id).title, "Untitled Scratchpad");
+    assert.deepEqual(app.read("scratchpad_collapsed_folders"), ["__unfiled__"]);
+  });
+}
+
+test("the recovery button exports a native copy when the legacy recovery key cannot be read", async t => {
+  const app = await boot(t, {
+    storage: { scratchpad_notes: [note] }, recoveryCopies: ["native recovery copy"],
+    beforeBoot: window => failStorage(t, window, "getItem", ["scratchpad_local_recovery"], "SecurityError")
+  });
+  app.click("local-recovery-export-btn");
+  await app.settle();
+  const saved = app.invocations.find(call => call.command === "save_recovery_file_native");
+  assert.ok(saved);
+  const exported = JSON.parse(saved.args.content);
+  assert.deepEqual(exported.preservedCopies, ["native recovery copy"]);
+  assert.deepEqual(exported.unreadableKeys, ["scratchpad_local_recovery"]);
+  assert.deepEqual(app.read("scratchpad_notes"), [note]);
+});
