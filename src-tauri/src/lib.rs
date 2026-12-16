@@ -1461,7 +1461,7 @@ mod tests {
 
         let workspace = directory.join("workspace.db");
         fs::write(&workspace, "").unwrap();
-        let workspace = fs::canonicalize(workspace).unwrap();
+        let workspace = dunce::canonicalize(workspace).unwrap();
         let saved = load_workspace_preference_from(
             &preferences,
             Ok(Some(workspace.to_string_lossy().into_owned())),
