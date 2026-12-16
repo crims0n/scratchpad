@@ -34,6 +34,15 @@ fn size_label(bytes: u64) -> String {
 // reported as such; missing files, denied access, and other I/O errors keep
 // their own message.
 pub(crate) fn read_text_file(path: &Path, max_bytes: u64) -> Result<String, ReadTextError> {
+    // Check file type before opening: Windows refuses File::open on a folder
+    // with Access Denied, and Unix blocks opening a FIFO without a writer.
+    let preflight = fs::metadata(path)
+        .map_err(|error| ReadTextError::Other(format!("Could not open the file: {error}")))?;
+    if !preflight.is_file() {
+        return Err(ReadTextError::Other(
+            "Choose a file, not a folder or device".into(),
+        ));
+    }
     let file = fs::File::open(path)
         .map_err(|error| ReadTextError::Other(format!("Could not open the file: {error}")))?;
     let metadata = file
@@ -104,6 +113,19 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
+            let fifo = directory.join("pipe.txt");
+            if std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .is_ok_and(|status| status.success())
+            {
+                assert_eq!(
+                    read_text_file(&fifo, 1024),
+                    Err(ReadTextError::Other(
+                        "Choose a file, not a folder or device".into()
+                    ))
+                );
+            }
             let locked = directory.join("locked.md");
             fs::write(&locked, "secret").unwrap();
             fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
