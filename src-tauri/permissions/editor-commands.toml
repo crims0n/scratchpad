@@ -31,8 +31,6 @@ commands.allow = [
   "load_db_folders",
   "load_db_trash",
   "save_note_db",
-  "save_notes_db",
-  "save_folders_db",
   "save_workspace_db",
   "show_alert_dialog",
   "update_mcp_snapshot",
