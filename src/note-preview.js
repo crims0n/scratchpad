@@ -29,8 +29,12 @@ export function getNotePreview(note, lineCount = 2, format = "MD") {
 
   if (lines.length === 0) return "Empty scratchpad...";
 
-  const firstLineMatchesTitle = comparableText(lines[0], cleanLine) === comparableText(note.title, cleanLine) ||
-    (!note.isTitleLocked && comparableText(lines[0], cleanLine).startsWith(comparableText(note.title, cleanLine)));
+  const firstLine = comparableText(lines[0], cleanLine);
+  const title = comparableText(note.title, cleanLine);
+  // A title that cleans to nothing (empty, or only Markdown punctuation) names
+  // no line, and every string starts with "".
+  const firstLineMatchesTitle = Boolean(title) &&
+    (firstLine === title || (!note.isTitleLocked && firstLine.startsWith(title)));
 
   if (firstLineMatchesTitle) {
     const previewLines = lines.slice(1, 1 + previewLineCount);

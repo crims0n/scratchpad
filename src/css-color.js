@@ -27,8 +27,12 @@ const COLOR_SRGB_PATTERN = /^color\(\s*srgb\s+([^)]*)\)$/i;
 function componentValue(token, full) {
   if (typeof token !== "string" || !token) return NaN;
   if (token.toLowerCase() === "none") return 0;
-  if (token.endsWith("%")) return (Number(token.slice(0, -1)) / 100) * full;
-  return Number(token);
+  // Only a finite CSS number, optionally a percentage: Number() would also
+  // accept "" (from a bare "%"), "Infinity" and hex like "0x10".
+  const match = token.match(/^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(%?)$/i);
+  if (!match) return NaN;
+  const value = match[2] ? (Number(match[1]) / 100) * full : Number(match[1]);
+  return Number.isFinite(value) ? value : NaN;
 }
 
 // Splits "12 34 56 / 0.5", "12, 34, 56, 0.5" and "1 1 1" alike.

@@ -59,6 +59,15 @@ test("colours the engine cannot resolve are reported, never guessed", () => {
     .forEach((value) => assert.equal(resolve(value), null, String(value)));
 });
 
+test("only finite CSS numbers count as colour components", () => {
+  for (const value of ["rgb(% 0 0)", "rgb(Infinity 0 0)", "rgb(0 0 0 / -Infinity)", "rgb(0x10 0 0)",
+    "color(srgb 1 1 Infinity)", "rgb(1e 0 0)", "rgb(. 0 0)", "rgb(1e999 0 0)", "rgb(1e308% 0 0)"]) {
+    assert.equal(parseComputedColor(value), null, value);
+  }
+  assert.deepEqual(parseComputedColor("rgb(50% 1e2 .5 / 50%)"), { rgb: [128, 100, 1], alpha: 0.5 });
+  assert.deepEqual(parseComputedColor("rgb(-5 +10 300)"), { rgb: [0, 10, 255], alpha: 1 });
+});
+
 // The probe has to leave no trace: a permanent hidden node would turn up in
 // anything that walks the document.
 test("resolving leaves the document as it found it", () => {

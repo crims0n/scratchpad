@@ -45,13 +45,15 @@ export function parseListLine(line) {
   if (!match) return null;
 
   const [, indentation, marker, number, delimiter, spacing, body] = match;
-  const task = body.match(/^\[([ xX])\]([ \t]+)?(.*)$/);
+  // A task marker is "[ ]" or "[x]" followed by whitespace or the end of the
+  // line; "[x]foo" is ordinary text.
+  const task = body.match(/^\[([ xX])\](?:([ \t]+)(.*))?$/);
   const markerStart = container.length + indentation.length;
   const contentStart = markerStart + marker.length + spacing.length +
     (task ? 3 + (task[2] || "").length : 0);
 
   return {
-    body: task ? task[3] : body,
+    body: task ? task[3] ?? "" : body,
     container,
     contentStart,
     delimiter,
