@@ -32,7 +32,11 @@ export async function waitForPrintAssets(doc, timeoutMs = 10000) {
 // Browser fallback: print the sanitized standalone document, not the app window. The
 // frame is rendered offscreen (display:none can produce blank printouts), but
 // excluded from focus and accessibility navigation. Scripts are not permitted.
-export async function printNoteDocument(html, { doc = document, timeoutMs = 10000 } = {}) {
+// Window.print blocks until its dialog closes in some engines and returns at
+// once in others (Firefox), so the frame stays until afterprint reports the
+// dialog closed, or until afterprintTimeoutMs passes in an engine that never
+// sends afterprint.
+export async function printNoteDocument(html, { doc = document, timeoutMs = 10000, afterprintTimeoutMs = 60000 } = {}) {
   const frame = doc.createElement("iframe");
   frame.title = "Note prepared for printing";
   frame.tabIndex = -1;
@@ -58,12 +62,19 @@ export async function printNoteDocument(html, { doc = document, timeoutMs = 1000
     printDocument.close();
 
     await waitForPrintAssets(printDocument, timeoutMs);
-    // Window.print blocks until its dialog closes; afterprint is also used so
-    // the temporary note is removed promptly on print or cancellation.
-    printWindow.addEventListener("afterprint", cleanup, { once: true });
-    cleanups.push(() => printWindow.removeEventListener("afterprint", cleanup));
+    let printed = false;
+    let finishPrinting;
+    const dialogClosed = new Promise(resolve => { finishPrinting = resolve; });
+    const afterprint = () => { printed = true; finishPrinting(); };
+    printWindow.addEventListener("afterprint", afterprint, { once: true });
+    cleanups.push(() => printWindow.removeEventListener("afterprint", afterprint));
     printWindow.focus();
     await printWindow.print();
+    if (!printed) {
+      const timer = setTimeout(finishPrinting, afterprintTimeoutMs);
+      cleanups.push(() => clearTimeout(timer));
+      await dialogClosed;
+    }
   } finally {
     cleanup();
     if (previousFocus?.isConnected) previousFocus.focus({ preventScroll: true });

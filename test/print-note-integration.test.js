@@ -151,6 +151,7 @@ test("browser-only printing uses a sanitized temporary note document instead of 
         assert.equal(node.contentDocument.title, "Workspace note");
         assert.equal(node.contentDocument.querySelector("h1").textContent, "Workspace");
         assert.equal(node.contentDocument.querySelectorAll("button, textarea, script").length, 0);
+        node.contentWindow.dispatchEvent(new node.contentWindow.Event("afterprint"));
       };
     }
     return result;
