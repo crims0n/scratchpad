@@ -137,3 +137,26 @@ test("an unavailable bounded diff degrades to whole-document highlighting", () =
 test("comparison requires a compatible diff implementation", () => {
   assert.throws(() => compareNoteText("left", "right", null), /compatible diff implementation/);
 });
+
+test("word refinement shares one time budget across all changed blocks", () => {
+  // Forty separate changed lines, each a hunk that would get its own word diff.
+  const left = Array.from({ length: 40 }, (_, index) => `same ${index}\nold ${index}`).join("\n");
+  const right = left.replace(/old/g, "new");
+  let clock = 0;
+  const timeouts = [];
+  const slowWords = {
+    diffLines: Diff.diffLines,
+    diffWordsWithSpace: (a, b, options) => {
+      timeouts.push(options.timeout);
+      clock += options.timeout; // Every refinement runs to its timeout.
+      return Diff.diffWordsWithSpace(a, b, options);
+    }
+  };
+  const comparison = compareNoteText(left, right, slowWords, { now: () => clock });
+  assert.ok(timeouts.length < 40, `refined ${timeouts.length} blocks`);
+  assert.ok(timeouts.reduce((sum, timeout) => sum + timeout, 0) <= 250);
+  assert.ok(timeouts.every(timeout => timeout > 0 && timeout <= 75));
+  // Blocks past the budget are still marked as whole-line changes.
+  assert.equal(comparison.changedLineCount, 40);
+  assert.equal(comparison.leftChangedLines.length, 40);
+});

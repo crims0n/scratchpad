@@ -80,13 +80,18 @@ function refineContiguousChange(oldText, newText, oldStart, newStart, left, righ
   );
 }
 
-function refineChangedText(oldText, newText, oldStart, newStart, diffApi) {
+// Word-level refinement shares one budget across every hunk, so a note with
+// many changed blocks cannot spend 75 ms on each of them.
+const REFINE_HUNK_TIMEOUT_MS = 75;
+const REFINE_TOTAL_BUDGET_MS = 250;
+
+function refineChangedText(oldText, newText, oldStart, newStart, diffApi, remainingMs) {
   const left = [];
   const right = [];
-  const changes = diffApi.diffWordsWithSpace(oldText, newText, {
+  const changes = remainingMs > 0 && diffApi.diffWordsWithSpace(oldText, newText, {
     ignoreWhitespace: false,
     maxEditLength: 4000,
-    timeout: 75
+    timeout: Math.min(REFINE_HUNK_TIMEOUT_MS, remainingMs)
   });
 
   if (!changes) {
@@ -151,7 +156,7 @@ export function emptyNoteComparison() {
   };
 }
 
-export function compareNoteText(leftText, rightText, diffApi) {
+export function compareNoteText(leftText, rightText, diffApi, { now = () => performance.now() } = {}) {
   const leftSource = String(leftText ?? "");
   const rightSource = String(rightText ?? "");
 
@@ -186,6 +191,7 @@ export function compareNoteText(leftText, rightText, diffApi) {
     };
   }
 
+  const refineDeadline = now() + REFINE_TOTAL_BUDGET_MS;
   const leftDecorations = [];
   const rightDecorations = [];
   const leftChangedLines = new Set();
@@ -243,7 +249,7 @@ export function compareNoteText(leftText, rightText, diffApi) {
     }
 
     if (oldBlock && newBlock) {
-      const refined = refineChangedText(oldBlock, newBlock, leftStart, rightStart, diffApi);
+      const refined = refineChangedText(oldBlock, newBlock, leftStart, rightStart, diffApi, refineDeadline - now());
       leftDecorations.push(...refined.left);
       rightDecorations.push(...refined.right);
     }

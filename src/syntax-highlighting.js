@@ -196,7 +196,12 @@ function buildCsvClasses(text) {
   return classes;
 }
 
+// Tokenizing runs synchronously on every edit and allocates one slot per
+// character, so very large notes are shown without syntax colours.
+export const MAX_HIGHLIGHT_CHARACTERS = 200_000;
+
 function buildFormatClasses(text, format, highlighter) {
+  if (text.length > MAX_HIGHLIGHT_CHARACTERS) return [];
   if (format === "MD") return buildMarkdownClasses(text);
   if (format === "CSV") return buildCsvClasses(text);
   const language = typeof format === "string" && Object.hasOwn(FORMAT_LANGUAGES, format) ? FORMAT_LANGUAGES[format] : null;

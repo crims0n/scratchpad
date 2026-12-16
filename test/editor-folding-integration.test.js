@@ -167,3 +167,21 @@ test("presentation updates without a format do not re-send the folding format", 
   }
   assert.deepEqual(effectCounts, [1, 1], "only the presentation effect");
 });
+
+test("session folds are remembered for recently left notes only", async () => {
+  await bootApp({ instance: 8, storage: { scratchpad_notes: notes } });
+  const editor = getAppElement("editor");
+  const visit = key => {
+    editor.loadDocument(source, { format: "JSON", foldKey: key });
+    editor.setPresentation({ format: "JSON" });
+  };
+  for (let index = 0; index <= 20; index += 1) {
+    visit(`note-${index}`);
+    if (!editor.foldedRanges.length) editor.toggleFold(2);
+  }
+  visit("elsewhere");
+  visit("note-20");
+  assert.equal(editor.foldedRanges.length, 1, "a recent note keeps its folds");
+  visit("note-0");
+  assert.equal(editor.foldedRanges.length, 0, "the oldest session was dropped");
+});
