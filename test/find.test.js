@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { findTextMatches } from "../src/find.js";
+import { findTextMatches, MAX_FIND_MATCHES } from "../src/find.js";
 
 test("plain-text find is case-insensitive and includes line context", () => {
   const { matches, invalidPattern } = findTextMatches(
@@ -107,11 +107,13 @@ test("match case makes regular expressions case-sensitive", () => {
 test("invalid and empty regular expressions are handled safely", () => {
   assert.deepEqual(findTextMatches("text", "[", { useRegex: true }), {
     matches: [],
-    invalidPattern: true
+    invalidPattern: true,
+    truncated: false
   });
   assert.deepEqual(findTextMatches("text", "^", { useRegex: true }), {
     matches: [],
-    invalidPattern: false
+    invalidPattern: false,
+    truncated: false
   });
 });
 
@@ -122,4 +124,19 @@ test("long lines show context around the match", () => {
   assert.equal(matches.length, 1);
   assert.match(matches[0].snippet, /^….*needle.*…$/);
   assert.ok(matches[0].snippet.length < text.length);
+});
+
+test("searches stop at the match limit and say they were truncated", () => {
+  const text = "a ".repeat(MAX_FIND_MATCHES + 5);
+  for (const options of [{}, { useRegex: true }, { exactMatch: true }]) {
+    const result = findTextMatches(text, "a", options);
+    assert.equal(result.matches.length, MAX_FIND_MATCHES, JSON.stringify(options));
+    assert.equal(result.truncated, true);
+  }
+  assert.deepEqual(findTextMatches("a b a", "a", { maxMatches: 2 }).truncated, false, "exactly at the limit");
+  const none = findTextMatches("a b a", "a", { maxMatches: 0 });
+  assert.deepEqual([none.matches.length, none.truncated], [0, true]);
+  // Rejected exact-match candidates do not use up the limit.
+  const exact = findTextMatches("ab ab a a", "a", { exactMatch: true, maxMatches: 2 });
+  assert.deepEqual([exact.matches.map(match => match.start), exact.truncated], [[6, 8], false]);
 });
