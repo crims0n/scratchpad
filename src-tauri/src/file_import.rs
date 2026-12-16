@@ -5,8 +5,10 @@ use std::io::Read;
 use std::path::Path;
 
 // A single note or theme larger than this would make the editor unusable.
-pub(crate) const MAX_IMPORT_BYTES: u64 = 16 * 1024 * 1024;
-// A collection backup holds every note, folder, and trash entry.
+// Documented in README.md (Importing text files); keep them in sync.
+pub(crate) const MAX_IMPORT_BYTES: u64 = 32 * 1024 * 1024;
+// A collection backup holds every note, folder, and trash entry. Documented in
+// README.md (Collection backup and restore).
 pub(crate) const MAX_BACKUP_BYTES: u64 = 128 * 1024 * 1024;
 
 #[derive(Debug, PartialEq)]

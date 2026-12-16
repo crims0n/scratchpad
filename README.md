@@ -57,7 +57,7 @@ The [documentation index](docs/README.md) links the user, contributor, architect
 - Top-level pinned notes, collapsible sidebar folders with drag-and-drop organization, search, configurable note previews, manual ordering, word counts, and distraction-free Focus Mode
 - Find and replace with case-sensitive, exact-match, and regular-expression modes, live highlighting, and results across one or every scratchpad
 - Sidebar format badges for detected TXT, MD, JSON, XML, YAML, CSV, and SPL content, refreshed after edits
-- Native text-file import and Markdown/standalone HTML export
+- Native text-file import (UTF-8, up to 32 MB per file) and Markdown/standalone HTML export
 - Formatted, note-only printing through the system print dialog (Cmd/Ctrl+P)
 - Copy as Markdown or sanitized rendered HTML
 - Optional portable workspace files that reopen automatically
@@ -114,7 +114,13 @@ Empty collections remain empty after reopening. With no note selected, the title
 
 Before replacement, Scratchpad saves and verifies an independent, restorable safety backup in the app data directory's `collection-backups` folder and shows its path. Keep that file until you have checked your restored data; you can restore it through the same action to undo a replacement. Workspace replacement uses one SQLite transaction. Local replacement uses a durable native checkpoint: a failed or interrupted write rolls back to the prior local values, including on the next launch. If recovery cannot complete, local data remains read-only; **Retry reading** retries checkpoint recovery. Do not delete app data while recovery is pending. The safety copies are retained and have no automatic expiry.
 
+**Restore Collection…** reads backup files up to **128 MB**.
+
 Backups and safety copies are unencrypted and contain active **and trashed** note content; store them privately and copy important backups somewhere outside the app data directory. Clearing app data also deletes local notes and automatic safety copies. Collection backups are distinct from Markdown/HTML exports (one note) and preserved-data recovery exports (raw damaged data for manual recovery).
+
+### Importing text files
+
+**Import text file** creates a note from any UTF-8 text file, such as Markdown, source code, configuration, or plain text, up to **32 MB**. **Import Theme…** uses the same limit. Files that are not valid UTF-8 text are refused with an *Unsupported File Format* message; a missing file, denied access, a folder, or a file over the limit is reported with its own reason. To bring in a larger file, split it into several notes first.
 
 ### HTML export
 

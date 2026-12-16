@@ -6,6 +6,7 @@
 - Workspace saves retain unsaved changes after a partial write, and recreating a deleted workspace requests a fresh filesystem grant. Quitting after repeated save failures offers an explicit discard choice.
 - Scratchpad preserves unreadable trash data for recovery and prevents both split panes from editing the same note at once.
 - Moving ordered list items keeps the cursor on the moved item. Markdown fences stay within their blockquotes, and large or unusual SPL and Markdown input takes less work to process.
+- Importing a text file or theme is limited to 32 MB, and restoring a collection backup to 128 MB. Import errors such as a missing file or denied access now say so instead of reporting an unsupported format, and exports to USB or network drives no longer report a failure after the file was saved.
 - Linux release builds now remove signing credentials before inspecting package contents without launching the AppImage.
 
 ## Upgrading
