@@ -256,7 +256,48 @@ pub(crate) struct TrashEntry {
     folder_name: Option<String>,
 }
 
+// Bump when a migration step is added below. Workspaces from before this
+// version have user_version 0 and run the same idempotent steps once.
+const WORKSPACE_SCHEMA_VERSION: i64 = 1;
+
+fn workspace_schema_version(conn: &rusqlite::Connection) -> Result<i64, String> {
+    conn.query_row("PRAGMA user_version", [], |row| row.get(0))
+        .map_err(|e| e.to_string())
+}
+
+// Two processes can open one workspace at once. Checking and migrating under
+// an IMMEDIATE transaction means only one of them runs the steps; the other
+// waits for the write lock, sees the new version, and does nothing.
 fn ensure_workspace_schema(conn: &rusqlite::Connection) -> Result<(), String> {
+    if workspace_schema_version(conn)? == WORKSPACE_SCHEMA_VERSION {
+        return Ok(());
+    }
+    // A write-protected workspace cannot take the write lock. It still loads if
+    // its tables are already current; otherwise the queries report what is missing.
+    if conn
+        .is_readonly(rusqlite::MAIN_DB)
+        .map_err(|e| e.to_string())?
+    {
+        return Ok(());
+    }
+    let transaction =
+        rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+    let version = workspace_schema_version(&transaction)?;
+    if version == WORKSPACE_SCHEMA_VERSION {
+        return Ok(());
+    }
+    migrate_workspace_schema(&transaction)?;
+    // A workspace written by a newer Scratchpad keeps its higher version.
+    if version < WORKSPACE_SCHEMA_VERSION {
+        transaction
+            .pragma_update(None, "user_version", WORKSPACE_SCHEMA_VERSION)
+            .map_err(|e| e.to_string())?;
+    }
+    transaction.commit().map_err(|e| e.to_string())
+}
+
+fn migrate_workspace_schema(conn: &rusqlite::Connection) -> Result<(), String> {
     conn.execute(
         "CREATE TABLE IF NOT EXISTS trash (id TEXT PRIMARY KEY, entry TEXT NOT NULL)",
         [],
@@ -697,11 +738,32 @@ fn save_note_db(
     note: Note,
     sort_order: i64,
 ) -> Result<(), String> {
-    let conn = workspaces.open(&db_path)?;
+    let mut conn = workspaces.open(&db_path)?;
     ensure_workspace_schema(&conn)?;
 
-    conn.execute(
-        "INSERT INTO notes (
+    let transaction = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    // Same rule as save_workspace_db: never commit a note pointing at a folder
+    // this workspace does not have. The frontend then falls back to a full save.
+    if let Some(folder_id) = note.folder_id.as_deref() {
+        let exists: bool = transaction
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM folders WHERE id = ?1)",
+                [folder_id],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if !exists {
+            return Err(format!(
+                "Note {} references missing folder {}",
+                note.id, folder_id
+            ));
+        }
+    }
+    transaction
+        .execute(
+            "INSERT INTO notes (
             id, title, content, updatedAt, isTitleLocked, isPinned, folderId, sortOrder
          ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
          ON CONFLICT(id) DO UPDATE SET
@@ -712,63 +774,19 @@ fn save_note_db(
             isPinned = excluded.isPinned,
             folderId = excluded.folderId,
             sortOrder = excluded.sortOrder",
-        rusqlite::params![
-            note.id,
-            note.title,
-            note.content,
-            note.updated_at,
-            if note.is_title_locked { 1 } else { 0 },
-            if note.is_pinned { 1 } else { 0 },
-            note.folder_id,
-            sort_order,
-        ],
-    )
-    .map_err(|e| e.to_string())?;
-
-    Ok(())
-}
-
-#[tauri::command]
-fn save_notes_db(
-    workspaces: tauri::State<'_, Workspaces>,
-    db_path: String,
-    notes: Vec<Note>,
-) -> Result<(), String> {
-    let mut conn = workspaces.open(&db_path)?;
-    ensure_workspace_schema(&conn)?;
-
-    let transaction = conn.transaction().map_err(|e| e.to_string())?;
-    transaction
-        .execute("DELETE FROM notes", [])
+            rusqlite::params![
+                note.id,
+                note.title,
+                note.content,
+                note.updated_at,
+                if note.is_title_locked { 1 } else { 0 },
+                if note.is_pinned { 1 } else { 0 },
+                note.folder_id,
+                sort_order,
+            ],
+        )
         .map_err(|e| e.to_string())?;
-
-    {
-        let mut statement = transaction
-            .prepare(
-                "INSERT INTO notes (
-                    id, title, content, updatedAt, isTitleLocked, isPinned, folderId, sortOrder
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            )
-            .map_err(|e| e.to_string())?;
-
-        for (sort_order, note) in notes.into_iter().enumerate() {
-            statement
-                .execute(rusqlite::params![
-                    note.id,
-                    note.title,
-                    note.content,
-                    note.updated_at,
-                    if note.is_title_locked { 1 } else { 0 },
-                    if note.is_pinned { 1 } else { 0 },
-                    note.folder_id,
-                    sort_order as i64,
-                ])
-                .map_err(|e| e.to_string())?;
-        }
-    }
-
-    transaction.commit().map_err(|e| e.to_string())?;
-    Ok(())
+    transaction.commit().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -818,35 +836,6 @@ fn load_db_trash(
 }
 
 #[tauri::command]
-fn save_folders_db(
-    workspaces: tauri::State<'_, Workspaces>,
-    db_path: String,
-    folders: Vec<Folder>,
-) -> Result<(), String> {
-    let mut conn = workspaces.open(&db_path)?;
-    ensure_workspace_schema(&conn)?;
-
-    let transaction = conn.transaction().map_err(|e| e.to_string())?;
-    transaction
-        .execute("DELETE FROM folders", [])
-        .map_err(|e| e.to_string())?;
-
-    {
-        let mut statement = transaction
-            .prepare("INSERT INTO folders (id, name, sortOrder) VALUES (?1, ?2, ?3)")
-            .map_err(|e| e.to_string())?;
-        for (sort_order, folder) in folders.into_iter().enumerate() {
-            statement
-                .execute(rusqlite::params![folder.id, folder.name, sort_order as i64])
-                .map_err(|e| e.to_string())?;
-        }
-    }
-
-    transaction.commit().map_err(|e| e.to_string())?;
-    Ok(())
-}
-
-#[tauri::command]
 fn save_workspace_db(
     workspaces: tauri::State<'_, Workspaces>,
     db_path: String,
@@ -871,7 +860,9 @@ fn save_workspace_db(
     let mut conn = workspaces.open(&db_path)?;
     ensure_workspace_schema(&conn)?;
 
-    let transaction = conn.transaction().map_err(|e| e.to_string())?;
+    let transaction = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
     transaction
         .execute(
             "CREATE TABLE IF NOT EXISTS collection_metadata (key TEXT PRIMARY KEY)",
@@ -1156,8 +1147,6 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             load_db_folders,
             load_db_trash,
             save_note_db,
-            save_notes_db,
-            save_folders_db,
             save_workspace_db,
             show_alert_dialog,
             mcp::update_mcp_snapshot,
@@ -1263,8 +1252,6 @@ mod tests {
                 0
             )
             .is_err());
-            assert!(save_notes_db(workspaces.clone(), db_path.clone(), vec![]).is_err());
-            assert!(save_folders_db(workspaces.clone(), db_path.clone(), vec![]).is_err());
             assert!(save_workspace_db(
                 workspaces.clone(),
                 db_path.clone(),
@@ -1697,10 +1684,12 @@ mod tests {
         let workspaces = app.state::<Workspaces>();
         let db_path = path.to_string_lossy().into_owned();
 
-        save_notes_db(
+        save_workspace_db(
             workspaces.clone(),
             db_path.clone(),
             vec![note("older", "left", 1), note("newer", "right", 2)],
+            vec![],
+            None,
         )
         .expect("workspace should save");
 
@@ -1720,8 +1709,14 @@ mod tests {
         let mut pinned_note = loaded[1].clone();
         pinned_note.is_pinned = true;
         let reordered = vec![pinned_note, loaded[0].clone()];
-        save_notes_db(workspaces.clone(), db_path.clone(), reordered.clone())
-            .expect("workspace should resave");
+        save_workspace_db(
+            workspaces.clone(),
+            db_path.clone(),
+            reordered.clone(),
+            vec![],
+            None,
+        )
+        .expect("workspace should resave");
 
         let loaded = load_db_notes(workspaces.clone(), db_path).expect("workspace should load");
         assert_eq!(loaded.len(), 2);
@@ -1740,12 +1735,20 @@ mod tests {
         let workspaces = app.state::<Workspaces>();
         let db_path = path.to_string_lossy().into_owned();
         let folders = vec![folder("work", "Work"), folder("personal", "Personal")];
-        save_folders_db(workspaces.clone(), db_path.clone(), folders).expect("folders should save");
-
         let mut assigned = note("assigned", "in work", 1);
         assigned.folder_id = Some("work".to_string());
-        save_notes_db(workspaces.clone(), db_path.clone(), vec![assigned])
-            .expect("assigned note should save");
+        save_workspace_db(
+            workspaces.clone(),
+            db_path.clone(),
+            vec![assigned.clone()],
+            folders,
+            None,
+        )
+        .expect("folders and assigned note should save");
+
+        assigned.folder_id = Some("personal".to_string());
+        save_note_db(workspaces.clone(), db_path.clone(), assigned.clone(), 0)
+            .expect("a note can move to an existing folder");
 
         let loaded_folders =
             load_db_folders(workspaces.clone(), db_path.clone()).expect("folders should load");
@@ -1753,9 +1756,164 @@ mod tests {
             load_db_notes(workspaces.clone(), db_path.clone()).expect("notes should load");
         assert_eq!(loaded_folders[0].id, "work");
         assert_eq!(loaded_folders[1].name, "Personal");
-        assert_eq!(loaded_notes[0].folder_id.as_deref(), Some("work"));
+        assert_eq!(loaded_notes[0].folder_id.as_deref(), Some("personal"));
 
         std::fs::remove_file(path).expect("temporary database should be removable");
+    }
+
+    #[test]
+    fn single_note_saves_reject_a_folder_the_workspace_does_not_have() {
+        let path = temporary_db_path("missing-folder");
+        let app = workspace_app(Some(&path));
+        let workspaces = app.state::<Workspaces>();
+        let db_path = path.to_string_lossy().into_owned();
+        let original = note("one", "kept", 1);
+        save_workspace_db(
+            workspaces.clone(),
+            db_path.clone(),
+            vec![original],
+            vec![folder("work", "Work")],
+            None,
+        )
+        .unwrap();
+
+        let mut orphan = note("one", "must not be saved", 2);
+        orphan.folder_id = Some("deleted-elsewhere".into());
+        let error = save_note_db(workspaces.clone(), db_path.clone(), orphan, 0).unwrap_err();
+        assert!(
+            error.contains("missing folder deleted-elsewhere"),
+            "{error}"
+        );
+        let mut new_orphan = note("two", "also not saved", 2);
+        new_orphan.folder_id = Some("deleted-elsewhere".into());
+        assert!(save_note_db(workspaces.clone(), db_path.clone(), new_orphan, 1).is_err());
+
+        let loaded = load_db_notes(workspaces.clone(), db_path.clone()).unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].content, "kept");
+        assert_eq!(loaded[0].folder_id, None);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn schema_migrations_run_once_and_record_the_workspace_version() {
+        let path = temporary_db_path("schema-version");
+        // A workspace from before notes gained pins, folders, and ordering.
+        let legacy = rusqlite::Connection::open(&path).unwrap();
+        legacy
+            .execute_batch(
+                "CREATE TABLE notes (id TEXT PRIMARY KEY, title TEXT NOT NULL,
+                    content TEXT NOT NULL, updatedAt INTEGER NOT NULL,
+                    isTitleLocked INTEGER NOT NULL);
+                 INSERT INTO notes VALUES ('old', 'Old', 'legacy body', 1, 0);",
+            )
+            .unwrap();
+        drop(legacy);
+        let app = workspace_app(Some(&path));
+        let workspaces = app.state::<Workspaces>();
+        let db_path = path.to_string_lossy().into_owned();
+
+        let loaded = load_db_notes(workspaces.clone(), db_path.clone()).unwrap();
+        assert_eq!(loaded[0].content, "legacy body");
+        let plain = rusqlite::Connection::open(&path).unwrap();
+        assert_eq!(
+            workspace_schema_version(&plain).unwrap(),
+            WORKSPACE_SCHEMA_VERSION
+        );
+
+        // Once recorded, the steps are skipped: a column they would add stays
+        // missing, proving later opens do not rerun them.
+        plain
+            .execute_batch("CREATE TABLE probe (id TEXT); DROP TABLE folders;")
+            .unwrap();
+        assert!(load_db_trash(workspaces.clone(), db_path.clone()).is_ok());
+        let folders_exist: bool = plain
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'folders')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(!folders_exist);
+
+        // A workspace written by a newer Scratchpad keeps its version.
+        plain.pragma_update(None, "user_version", 9).unwrap();
+        assert!(load_db_folders(workspaces.clone(), db_path.clone()).is_ok());
+        assert_eq!(workspace_schema_version(&plain).unwrap(), 9);
+        drop(plain);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_write_protected_current_workspace_still_loads() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = temporary_db_path("read-only-schema");
+        let plain = rusqlite::Connection::open(&path).unwrap();
+        // Current tables written before schema versions existed (version 0).
+        migrate_workspace_schema(&plain).unwrap();
+        plain
+            .execute(
+                "INSERT INTO notes (id, title, content, updatedAt, isTitleLocked)
+                 VALUES ('kept', 'Kept', 'readable', 1, 0)",
+                [],
+            )
+            .unwrap();
+        drop(plain);
+        let app = workspace_app(Some(&path));
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+        let workspaces = app.state::<Workspaces>();
+        let db_path = path.to_string_lossy().into_owned();
+        let loaded = load_db_notes(workspaces.clone(), db_path.clone());
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        // Root ignores file modes, in which case the workspace simply migrates.
+        assert_eq!(loaded.unwrap()[0].content, "readable");
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn concurrent_first_opens_migrate_once_without_lock_errors() {
+        let path = temporary_db_path("concurrent-schema");
+        // Every opener of a legacy workspace sees the same missing columns;
+        // unserialized, the slower ALTER TABLE fails with a duplicate column.
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE notes (id TEXT PRIMARY KEY, title TEXT NOT NULL,
+                    content TEXT NOT NULL, updatedAt INTEGER NOT NULL,
+                    isTitleLocked INTEGER NOT NULL);",
+            )
+            .unwrap();
+        let app = workspace_app(Some(&path));
+        let db_path = path.to_string_lossy().into_owned();
+        let handle = app.handle().clone();
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+        let threads: Vec<_> = (0..8)
+            .map(|index| {
+                let handle = handle.clone();
+                let db_path = db_path.clone();
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    let workspaces = handle.state::<Workspaces>();
+                    barrier.wait();
+                    save_note_db(
+                        workspaces,
+                        db_path,
+                        note(&format!("n{index}"), "body", index),
+                        index,
+                    )
+                })
+            })
+            .collect();
+        for thread in threads {
+            thread
+                .join()
+                .unwrap()
+                .expect("every concurrent save succeeds");
+        }
+        let workspaces = app.state::<Workspaces>();
+        assert_eq!(load_db_notes(workspaces, db_path).unwrap().len(), 8);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
