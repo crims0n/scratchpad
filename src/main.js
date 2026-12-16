@@ -1105,6 +1105,21 @@ function createNoteListItem(note) {
           // element under the cursor from elementFromPoint.
           const isPastSidebar = moveEvent.clientX > (sidebarRight + 10);
           const elemBelow = isPastSidebar ? null : document.elementFromPoint(moveEvent.clientX, moveEvent.clientY);
+          const targetItem = elemBelow ? elemBelow.closest(".note-item:not(.drag-avatar)") : null;
+          const targetFolder = elemBelow ? elemBelow.closest(".note-folder-header[data-accept-notes='true']") : null;
+          const targetNote = targetItem
+            ? notes.find(candidate => candidate.id === targetItem.getAttribute("data-id"))
+            : null;
+          const isSameSection = targetNote && (
+            noteSectionId(targetNote, folders) === noteSectionId(note, folders)
+          );
+          const canDropOnItem = Boolean(
+            targetItem &&
+            targetItem !== item &&
+            (isSameSection || !isNotePinned(targetNote))
+          );
+          const targetRect = canDropOnItem ? targetItem.getBoundingClientRect() : null;
+
           dragAvatar.style.left = `${moveEvent.clientX - 20}px`;
           dragAvatar.style.top = `${moveEvent.clientY - 20}px`;
 
@@ -1119,24 +1134,9 @@ function createNoteListItem(note) {
             isOverSplitDropZone = false;
             splitDropOverlay.style.display = "none";
 
-            const targetItem = elemBelow ? elemBelow.closest(".note-item:not(.drag-avatar)") : null;
-            const targetFolder = elemBelow ? elemBelow.closest(".note-folder-header[data-accept-notes='true']") : null;
-
-            const targetNote = targetItem
-              ? notes.find(candidate => candidate.id === targetItem.getAttribute("data-id"))
-              : null;
-
-            const isSameSection = targetNote && (
-              noteSectionId(targetNote, folders) === noteSectionId(note, folders)
-            );
-            if (
-              targetItem &&
-              targetItem !== item &&
-              (isSameSection || !isNotePinned(targetNote))
-            ) {
+            if (canDropOnItem) {
               dropTarget = targetItem;
-              const rect = targetItem.getBoundingClientRect();
-              const isTop = (moveEvent.clientY - rect.top) < (rect.height / 2);
+              const isTop = (moveEvent.clientY - targetRect.top) < (targetRect.height / 2);
               dropPosition = isTop ? "top" : "bottom";
               setDropHighlight(targetItem, isTop ? "drag-over-top" : "drag-over-bottom");
             } else if (targetFolder) {
@@ -5213,18 +5213,18 @@ function countWords(text) {
 // Selection changes (every click, arrow key and keyup) refresh the status bar,
 // so a document's totals are reused until its content changes.
 const documentStatsCache = new WeakMap();
-function getDocumentStats(el, text) {
+function getDocumentStats(el) {
   const version = el.documentVersion;
   const cached = documentStatsCache.get(el);
   if (version !== undefined && cached?.version === version) return cached;
+  const text = el.value || "";
   const stats = { version, words: countWords(text), characters: text.length };
   documentStatsCache.set(el, stats);
   return stats;
 }
 
 function updateWordCharCountForText(el) {
-  const text = el.value || "";
-  const { words: totalWords, characters: totalChars } = getDocumentStats(el, text);
+  const { words: totalWords, characters: totalChars } = getDocumentStats(el);
   
   wordCharCount.textContent = `${totalWords} word${totalWords !== 1 ? 's' : ''} • ${totalChars} character${totalChars !== 1 ? 's' : ''}`;
   updateCursorPositionForText(el);
@@ -5234,7 +5234,9 @@ function updateWordCharCountForText(el) {
   const end = el.selectionEnd;
   
   if (start !== end && start !== undefined && end !== undefined) {
-    const selectedText = text.substring(start, end);
+    const selectedText = el.view
+      ? el.view.state.sliceDoc(start, end)
+      : (el.value || "").substring(start, end);
     const selectedWords = countWords(selectedText);
     const selectedChars = selectedText.length;
     
