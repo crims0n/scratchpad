@@ -240,15 +240,16 @@ export function createNoteEditor(element, { label, placeholder = "" } = {}) {
         // Remember the folds compare mode is about to open, and put them back
         // when it ends if the source has not changed in between.
         const ranges = getEditorFolds(view.state);
-        if (foldSessionKey !== null && ranges.length) {
-          foldSessions.set(foldSessionKey, { source: this.value, format: foldFormat, ranges });
+        if (foldSessionKey !== null) {
+          if (ranges.length) foldSessions.set(foldSessionKey, { source: this.value, format: foldFormat, ranges });
+          else foldSessions.delete(foldSessionKey);
         }
         effects.push(...ranges.map(range => unfoldEffect.of(range)));
       } else if (!options.compare && comparing && foldSessionKey !== null) {
         const saved = foldSessions.get(foldSessionKey);
         if (saved?.source === this.value && saved.format === foldFormat) {
           effects.push(...saved.ranges.map(range => foldEffect.of(range)));
-        }
+        } else foldSessions.delete(foldSessionKey);
       }
       comparing = Boolean(options.compare);
       if (settings !== gutterSettings) {

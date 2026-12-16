@@ -143,6 +143,12 @@ test("compare mode keeps a note's session folds and gives them back when it ends
   editor.setPresentation({ format: "JSON" });
   assert.equal(editor.foldedRanges.length, 1);
   assert.equal(editor.view.state.doc.lineAt(editor.foldedRanges[0].from).number, 2);
+  // Unfolding before Compare must clear the saved session so ending Compare does not re-fold.
+  editor.toggleFold(2);
+  assert.equal(editor.foldedRanges.length, 0);
+  editor.setPresentation({ format: "JSON", compare: true });
+  editor.setPresentation({ format: "JSON" });
+  assert.equal(editor.foldedRanges.length, 0);
 });
 
 test("presentation updates without a format do not re-send the folding format", async () => {
