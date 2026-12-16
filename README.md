@@ -16,7 +16,7 @@ Use the download panel to choose your operating system and processor type: x64 f
 [Development](#development) · [Releases](#releases) · [Architecture](#architecture) · [Contributing and security](#contributing-and-security) · [License](#license)
 
 <p align="center">
-  <img src="images/preview.png" alt="Scratchpad application preview" width="900">
+  <img src="images/preview.jpg" alt="Scratchpad application preview" width="900">
 </p>
 
 ## Install
