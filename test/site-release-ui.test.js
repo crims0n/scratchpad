@@ -87,9 +87,24 @@ test("unrecognized and unspecified architectures retain every card in an Other g
 });
 
 test("manifest validation requires a usable release and assets", () => {
-  assert.equal(isValidManifest({
-    schemaVersion: 1,
-    release: { version: "0.4.0", url: "https://example.com", assets }
-  }), true);
+  const download = "https://github.com/crims0n/scratchpad/releases/download/v0.4.0/";
+  const valid = () => ({ schemaVersion: 1, release: { version: "0.4.0", notes: "Notes.",
+    url: "https://github.com/crims0n/scratchpad/releases/tag/v0.4.0",
+    assets: assets.map(asset => ({ ...asset, url: `${download}${asset.format}` })) } });
+  const without = change => { const manifest = valid(); change(manifest.release); return manifest; };
+  assert.equal(isValidManifest(valid()), true);
+  assert.equal(isValidManifest(without(release => { delete release.notes; })), true);
   assert.equal(isValidManifest({ schemaVersion: 1, release: { assets: [] } }), false);
+  for (const url of ["https://example.com", "http://github.com/crims0n/scratchpad/releases/tag/v0.4.0",
+    "https://github.com/someone/scratchpad/releases/tag/v0.4.0", "https://user@github.com/crims0n/scratchpad/releases/tag/v0.4.0",
+    "javascript:alert(1)", `${download}x.dmg`, 42, undefined]) {
+    assert.equal(isValidManifest(without(release => { release.url = url; })), false, String(url));
+  }
+  for (const url of ["https://evil.example/x.dmg", "javascript:alert(1)", "/relative.dmg",
+    "https://github.com/crims0n/scratchpad/releases/tag/v0.4.0", null]) {
+    assert.equal(isValidManifest(without(release => { release.assets[1].url = url; })), false, String(url));
+  }
+  assert.equal(isValidManifest(without(release => { release.assets.push(null); })), false);
+  assert.equal(isValidManifest(without(release => { delete release.assets[0].format; })), false);
+  assert.equal(isValidManifest(without(release => { release.notes = ["not", "text"]; })), false);
 });

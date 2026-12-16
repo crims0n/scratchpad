@@ -107,6 +107,15 @@ test("a late architecture response cannot overwrite the user's explicit processo
   }
 });
 
+test("a manifest without release notes still renders the catalog", async t => {
+  const manifest = structuredClone(complete);
+  delete manifest.release.notes;
+  const p = page(t, { manifest });
+  await p.ready;
+  await catalogVisible(p);
+  assert.equal(p.byId("release-notes").textContent, "v1.1.0 is available.");
+});
+
 test("unfamiliar architectures stay visible with their download URL and checksum", async t => {
   const manifest = structuredClone(complete);
   const asset = { platform: "linux", architecture: "riscv64", name: "future.AppImage", format: "AppImage",

@@ -195,7 +195,7 @@ export function initializeDownloads({ document, navigator, fetchImpl = fetch, de
       elements.downloads.appendChild(section);
     });
 
-    const notes = release.notes.split(/\n\s*\n/)[0]?.replace(/^#+\s*/, "").trim();
+    const notes = (release.notes ?? "").split(/\n\s*\n/)[0]?.replace(/^#+\s*/, "").trim();
     elements.notes.textContent = notes || `${releaseLabel} is available.`;
     renderSelection();
   }

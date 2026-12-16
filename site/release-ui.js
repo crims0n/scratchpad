@@ -97,10 +97,29 @@ export function formatPublishedDate(value) {
   }).format(date);
 }
 
+const RELEASES_PATH = "/crims0n/scratchpad/releases/";
+
+// Every link on the page comes from the manifest, so accept only HTTPS
+// release pages and downloads from this repository.
+export function isReleaseUrl(value, kind) {
+  if (typeof value !== "string") return false;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && url.host === "github.com" && !url.username && !url.password &&
+      url.pathname.startsWith(`${RELEASES_PATH}${kind}/`);
+  } catch {
+    return false;
+  }
+}
+
 export function isValidManifest(manifest) {
+  const release = manifest?.release;
   return manifest?.schemaVersion === 1 &&
-    typeof manifest.release?.version === "string" &&
-    typeof manifest.release?.url === "string" &&
-    Array.isArray(manifest.release?.assets) &&
-    manifest.release.assets.length > 0;
+    typeof release?.version === "string" &&
+    isReleaseUrl(release.url, "tag") &&
+    (release.notes === undefined || typeof release.notes === "string") &&
+    Array.isArray(release.assets) &&
+    release.assets.length > 0 &&
+    release.assets.every(asset => asset && typeof asset === "object" &&
+      typeof asset.format === "string" && isReleaseUrl(asset.url, "download"));
 }
