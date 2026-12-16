@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { JSDOM } from "jsdom";
 import { createLocalCollectionStorage, parseLocalNotes, parseLocalFolders, readTrash,
-  LOCAL_NOTES_KEY, LOCAL_FOLDERS_KEY, LOCAL_TRASH_KEY, LOCAL_RECOVERY_KEY } from "../src/storage.js";
+  LOCAL_NOTES_KEY, LOCAL_FOLDERS_KEY, LOCAL_TRASH_KEY, LOCAL_NOTES_BACKUP_KEY, LOCAL_RECOVERY_KEY } from "../src/storage.js";
 import { persistNotesAndTrashLocally, emptyTrashLocally } from "../src/trash.js";
 
 const note = { id: "n", title: "Kept", content: "valuable text", updatedAt: 1, folderId: "work" };
@@ -89,6 +89,53 @@ test("read failures block replacement and permit a later explicit retry", async 
     assert.equal(disk.getItem(LOCAL_NOTES_KEY), JSON.stringify([note]));
     assert.equal(disk.getItem(LOCAL_TRASH_KEY), JSON.stringify(trash));
   }
+});
+
+test("recovery export includes readable data when either legacy read fails and leaves replacement blocked", async () => {
+  const original = "{ recoverable fragment";
+  for (const key of [LOCAL_NOTES_BACKUP_KEY, LOCAL_RECOVERY_KEY]) {
+    const disk = memory({ [LOCAL_NOTES_KEY]: original,
+      [LOCAL_NOTES_BACKUP_KEY]: "stashed notes", [LOCAL_RECOVERY_KEY]: "older copy" });
+    const before = new Map(disk.data);
+    const archive = nativeArchive();
+    const local = createLocalCollectionStorage({ ...disk, getItem(name) {
+      if (name === key) throw new Error("Legacy read unavailable");
+      return disk.getItem(name);
+    } }, archive);
+    local.load();
+    const exported = JSON.parse(await local.recoveryData()).current;
+    assert.deepEqual(exported.unreadableKeys, [key]);
+    assert.equal(exported.errors[key], "Legacy read unavailable");
+    assert.equal(exported.values[LOCAL_NOTES_KEY], original);
+    if (key === LOCAL_NOTES_BACKUP_KEY) {
+      assert.equal(Object.hasOwn(exported.values, key), false);
+      assert.equal(exported.legacyRecovery, "older copy");
+    } else {
+      assert.equal(Object.hasOwn(exported, "legacyRecovery"), false);
+      assert.equal(exported.values[LOCAL_NOTES_BACKUP_KEY], "stashed notes");
+    }
+    await assert.rejects(local.replaceUnreadable(), /retry reading/);
+    assert.deepEqual(archive.copies, []);
+    assert.deepEqual(disk.data, before);
+  }
+});
+
+test("a legacy read failure permits export of native copies from an otherwise healthy collection", async () => {
+  const disk = memory({ [LOCAL_NOTES_KEY]: JSON.stringify([note]) });
+  const archive = nativeArchive();
+  const local = createLocalCollectionStorage({ ...disk, getItem(key) {
+    if (key === LOCAL_RECOVERY_KEY) throw new Error("Legacy read unavailable");
+    return disk.getItem(key);
+  } }, archive);
+  local.load();
+  assert.equal(local.blocked(), false);
+  await assert.rejects(local.recoveryData(), /Could not read preserved recovery data/);
+  archive.copies.push("saved native copy");
+  const exported = JSON.parse(await local.recoveryData());
+  assert.equal(exported.current, null);
+  assert.deepEqual(exported.preservedCopies, archive.copies);
+  assert.deepEqual(exported.unreadableKeys, [LOCAL_RECOVERY_KEY]);
+  assert.equal(exported.errors[LOCAL_RECOVERY_KEY], "Legacy read unavailable");
 });
 
 test("replacement archives originals first and preserves readable data and trash", async () => {

@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { createPreferences } from "./storage.js";
+
 export const UPDATE_PREFERENCES_KEY = "scratchpad_update_preferences";
 export const UPDATE_INTERVAL_MS = 24 * 60 * 60 * 1000;
 export const UPDATE_LAUNCH_DELAY_MS = 5000;
 
 export function readUpdatePreferences(storage) {
+  const prefs = createPreferences(storage);
   try {
-    const value = JSON.parse(storage.getItem(UPDATE_PREFERENCES_KEY));
+    const value = JSON.parse(prefs.get(UPDATE_PREFERENCES_KEY) ?? "null");
     return {
       automatic: value?.automatic === true,
       lastCheck: Number.isFinite(value?.lastCheck) && value.lastCheck > 0 ? value.lastCheck : null,
@@ -20,6 +23,7 @@ export function readUpdatePreferences(storage) {
 // Own the clock and persistence independently of dialogs and editor state.
 export function createUpdateChecker({ invoke, storage, onChange = () => {}, now = Date.now,
   setTimer = setTimeout, clearTimer = clearTimeout }) {
+  const prefs = createPreferences(storage);
   let preferences = readUpdatePreferences(storage);
   let state = { ...preferences, info: null, status: "idle", release: null, preferenceError: "" };
   let timer = null;
@@ -33,15 +37,13 @@ export function createUpdateChecker({ invoke, storage, onChange = () => {}, now 
   const unavailable = () => state.info?.updateChecks === false;
 
   function save(next) {
-    try {
-      storage.setItem(UPDATE_PREFERENCES_KEY, JSON.stringify(next));
-      preferences = next;
-      Object.assign(state, next, { preferenceError: "" });
-      return true;
-    } catch {
+    if (!prefs.set(UPDATE_PREFERENCES_KEY, JSON.stringify(next))) {
       state.preferenceError = "Update preferences could not be saved. Please try again.";
       return false;
     }
+    preferences = next;
+    Object.assign(state, next, { preferenceError: "" });
+    return true;
   }
 
   function schedule(launch = false) {

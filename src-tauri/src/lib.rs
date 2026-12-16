@@ -85,7 +85,7 @@ fn write_preferences(path: &Path, preferences: &AppPreferences) -> Result<(), St
 
 fn load_workspace_preference_from(
     path: &Path,
-    legacy_path: Option<String>,
+    legacy_path: Result<Option<String>, String>,
     confirm_legacy: impl FnOnce(&Path) -> bool,
 ) -> Result<Option<String>, WorkspacePreferenceError> {
     if let Some(preferences) = read_preferences(path)? {
@@ -94,7 +94,8 @@ fn load_workspace_preference_from(
 
     // A webview preference is only a hint, never a native file grant. Ask once
     // before migrating it; ordinary native-preference restores need no prompt.
-    let migrated_path = match legacy_path.filter(|value| !value.is_empty()) {
+    // If the old key could not be read, leave migration available for a later launch.
+    let migrated_path = match legacy_path?.filter(|value| !value.is_empty()) {
         Some(value) => {
             let candidate = PathBuf::from(value);
             let candidate = workspace::canonical_path(&candidate)
@@ -141,10 +142,16 @@ fn load_workspace_preference(
     app: tauri::AppHandle,
     workspaces: tauri::State<'_, Workspaces>,
     legacy_path: Option<String>,
+    legacy_storage_unavailable: Option<bool>,
 ) -> Result<Option<String>, WorkspacePreferenceError> {
     if let Some(current) = workspaces.current_decision()? {
         return Ok(current.map(|path| path.to_string_lossy().into_owned()));
     }
+    let legacy_path = if legacy_storage_unavailable.unwrap_or(false) {
+        Err("Could not read the previous workspace setting".into())
+    } else {
+        Ok(legacy_path)
+    };
     let saved = load_workspace_preference_from(&preferences_path(&app)?, legacy_path, |path| {
         rfd::MessageDialog::new()
             .set_title("Reopen previous workspace?")
@@ -1306,7 +1313,7 @@ mod tests {
         let candidate = temporary_db_path("legacy-candidate");
         assert!(load_workspace_preference_from(
             &preferences,
-            Some(candidate.to_string_lossy().into_owned()),
+            Ok(Some(candidate.to_string_lossy().into_owned())),
             |_| panic!("missing files must not be offered")
         )
         .is_err());
@@ -1318,7 +1325,7 @@ mod tests {
             .is_none());
         assert!(load_workspace_preference_from(
             &preferences,
-            Some(candidate.to_string_lossy().into_owned()),
+            Ok(Some(candidate.to_string_lossy().into_owned())),
             |_| panic!("invalid legacy paths must be consumed once")
         )
         .unwrap()
@@ -1327,7 +1334,7 @@ mod tests {
         fs::write(&candidate, "unchanged").unwrap();
         let result = load_workspace_preference_from(
             &preferences,
-            Some(candidate.to_string_lossy().into_owned()),
+            Ok(Some(candidate.to_string_lossy().into_owned())),
             |offered| {
                 assert_eq!(offered, candidate.canonicalize().unwrap());
                 false
@@ -1337,7 +1344,7 @@ mod tests {
         assert!(result.is_none());
         assert!(load_workspace_preference_from(
             &preferences,
-            Some(candidate.to_string_lossy().into_owned()),
+            Ok(Some(candidate.to_string_lossy().into_owned())),
             |_| panic!("a declined migration must not prompt again")
         )
         .unwrap()
@@ -1419,7 +1426,7 @@ mod tests {
     fn invalid_legacy_paths_are_consumed_only_after_preferences_are_saved() {
         let preferences = temporary_db_path("legacy-relative").with_extension("json");
         let result =
-            load_workspace_preference_from(&preferences, Some("relative.db".into()), |_| {
+            load_workspace_preference_from(&preferences, Ok(Some("relative.db".into())), |_| {
                 panic!("relative paths must not be offered")
             });
         assert_eq!(result.unwrap_err().kind, "legacy-workspace-unavailable");
@@ -1434,11 +1441,41 @@ mod tests {
         fs::write(&preferences, "parent is a file").unwrap();
         let result = load_workspace_preference_from(
             &preferences.join("settings.json"),
-            Some("relative.db".into()),
+            Ok(Some("relative.db".into())),
             |_| false,
         );
         assert_eq!(result.unwrap_err().kind, "settings-unreadable");
         fs::remove_file(preferences).unwrap();
+    }
+
+    #[test]
+    fn unreadable_legacy_preference_does_not_consume_migration() {
+        let directory = crate::test_support::TestDirectory::new("unreadable-legacy-preference");
+        let preferences = directory.join("preferences.json");
+        let unreadable = || Err("Could not read the previous workspace setting".into());
+        let result = load_workspace_preference_from(&preferences, unreadable(), |_| {
+            panic!("an unreadable legacy value must not be offered")
+        });
+        assert_eq!(result.unwrap_err().kind, "settings-unreadable");
+        assert!(!preferences.exists());
+
+        let workspace = directory.join("workspace.db");
+        fs::write(&workspace, "").unwrap();
+        let workspace = dunce::canonicalize(workspace).unwrap();
+        let saved = load_workspace_preference_from(
+            &preferences,
+            Ok(Some(workspace.to_string_lossy().into_owned())),
+            |offered| offered == workspace,
+        )
+        .unwrap();
+        assert_eq!(saved.as_deref().map(Path::new), Some(workspace.as_path()));
+        assert_eq!(
+            load_workspace_preference_from(&preferences, unreadable(), |_| {
+                panic!("a saved native setting takes precedence over the legacy value")
+            })
+            .unwrap(),
+            saved
+        );
     }
 
     #[test]
@@ -1452,7 +1489,7 @@ mod tests {
             },
         )
         .unwrap();
-        let saved = load_workspace_preference_from(&preferences, None, |_| {
+        let saved = load_workspace_preference_from(&preferences, Ok(None), |_| {
             panic!("native choices need no prompt")
         })
         .unwrap();
@@ -1469,7 +1506,7 @@ mod tests {
         );
         fs::write(&preferences, "invalid JSON").unwrap();
         assert_eq!(
-            load_workspace_preference_from(&preferences, None, |_| false)
+            load_workspace_preference_from(&preferences, Ok(None), |_| false)
                 .unwrap_err()
                 .kind,
             "settings-unreadable"
@@ -1618,8 +1655,9 @@ mod tests {
             .to_string_lossy()
             .into_owned();
 
-        let migrated = load_workspace_preference_from(&path, Some(legacy_path.clone()), |_| true)
-            .expect("legacy preference should migrate");
+        let migrated =
+            load_workspace_preference_from(&path, Ok(Some(legacy_path.clone())), |_| true)
+                .expect("legacy preference should migrate");
         assert_eq!(migrated, Some(legacy_path));
 
         write_preferences(
@@ -1632,7 +1670,7 @@ mod tests {
 
         let stale_legacy = load_workspace_preference_from(
             &path,
-            Some("/tmp/stale-origin-workspace.db".to_string()),
+            Ok(Some("/tmp/stale-origin-workspace.db".to_string())),
             |_| panic!("native preferences must take precedence"),
         )
         .expect("native preference should take precedence");

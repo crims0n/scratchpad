@@ -4,6 +4,7 @@ import {
   LOCAL_NOTES_KEY,
   LOCAL_NOTES_BACKUP_KEY,
   createLocalCollectionStorage,
+  createPreferences,
   persistFoldersLocally,
   persistNotesLocally,
   readStoredNotes,
@@ -83,7 +84,16 @@ import {
 // ----------------------------------------------------
 
 const { invoke } = window.__TAURI__ ? window.__TAURI__.core : { invoke: () => Promise.resolve() };
-const localCollection = createLocalCollectionStorage(localStorage, window.__TAURI__ ? {
+// Access the storage property inside the callers' error handling. The property
+// itself can throw if this webview is denied access to persistent storage.
+const appWindow = window;
+const webStorage = {
+  getItem: key => appWindow.localStorage.getItem(key),
+  setItem: (key, value) => appWindow.localStorage.setItem(key, value),
+  removeItem: key => appWindow.localStorage.removeItem(key)
+};
+const prefs = createPreferences(webStorage);
+const localCollection = createLocalCollectionStorage(webStorage, window.__TAURI__ ? {
   saveCopy: content => invoke("archive_local_recovery", { content }),
   hasCopies: () => invoke("has_local_recovery_copies"),
   readCopies: () => invoke("read_local_recovery_copies")
@@ -267,6 +277,7 @@ const LEGACY_THEME_IDS = {
 };
 
 const COLLAPSED_FOLDERS_KEY = "scratchpad_collapsed_folders";
+const LEGACY_WORKSPACE_KEY = "scratchpad_active_db";
 
 // State
 let notes = [];
@@ -295,6 +306,7 @@ let isMcpConfigModalOpen = false;
 let mcpConfigModalPreviousFocus = null;
 let customThemes = [];
 let storedCustomThemes = [];
+let customThemeStorageUnreadable = false;
 let unavailableCustomThemes = [];
 let activeThemeId = "default-dark";
 let findMatches = [];
@@ -661,16 +673,18 @@ function applyPlatformShortcutLabels() {
 // from the path alone, and only the first is safe to act on: a preference that
 // failed to read may still name a workspace that opens on a later launch.
 async function loadRememberedWorkspacePath() {
-  const legacyPath = localStorage.getItem("scratchpad_active_db");
-  if (!window.__TAURI__) return { known: true, path: legacyPath };
+  const legacyPath = prefs.get(LEGACY_WORKSPACE_KEY);
+  const legacyReadable = legacyPath !== undefined;
+  if (!window.__TAURI__) return { known: legacyReadable, path: legacyPath ?? null };
 
   try {
-    const savedPath = await invoke("load_workspace_preference", { legacyPath });
-    localStorage.removeItem("scratchpad_active_db");
+    const savedPath = await invoke("load_workspace_preference", legacyReadable
+      ? { legacyPath } : { legacyStorageUnavailable: true });
+    if (legacyReadable) prefs.remove(LEGACY_WORKSPACE_KEY);
     return { known: true, path: savedPath };
   } catch (err) {
     if (err?.kind === "workspace-unavailable" || err?.kind === "legacy-workspace-unavailable") {
-      localStorage.removeItem("scratchpad_active_db");
+      if (legacyReadable) prefs.remove(LEGACY_WORKSPACE_KEY);
       return { known: true, path: null, unavailable: true };
     }
     console.error("Failed to load native workspace preference", err);
@@ -686,7 +700,7 @@ async function init() {
   applyPlatformShortcutLabels();
   attachEventListeners();
   const updateChecker = createUpdateUi({
-    document, invoke, storage: localStorage,
+    document, invoke, storage: webStorage,
     closeAbout: closeAboutModal
   });
   window.addEventListener("pagehide", () => {
@@ -700,14 +714,14 @@ async function init() {
   // 2. Load the saved theme (Default Dark on first launch) and layout mode
   loadSavedThemes();
   loadViewPreferences();
-  const savedLayoutMode = localStorage.getItem("scratchpad_layout_mode");
+  const savedLayoutMode = prefs.get("scratchpad_layout_mode");
   if (savedLayoutMode) {
     setLayoutMode(savedLayoutMode);
   }
 
   // 3. Always load the local-only collection first as guaranteed baseline
   await recoverInterruptedCollectionRestore();
-  loadLocalCollection();
+  const localSnapshot = loadLocalCollection();
   if (!localCollection.blocked()) notes = normalizeNoteFolderAssignments(notes, folders);
   loadCollapsedFolders();
   adoptLegacyStashedNotes();
@@ -777,7 +791,7 @@ async function init() {
   }
 
   // 5. Create default note if none exist
-  if (notes.length === 0 && !activeDbPath && localStorage.getItem(LOCAL_NOTES_KEY) === null && !isLocalRecoveryBlocked()) {
+  if (notes.length === 0 && !activeDbPath && !isLocalRecoveryBlocked() && localSnapshot.raw[LOCAL_NOTES_KEY] === null) {
     createNote(WELCOME_NOTE_TITLE, WELCOME_NOTE_CONTENT);
   } else {
     // Select first note by default
@@ -801,7 +815,7 @@ async function init() {
 // ----------------------------------------------------
 // Theme Handling
 // ----------------------------------------------------
-function setTheme(theme, pin = true) {
+function setTheme(theme, persist) {
   const isDark = theme === "dark";
   
   if (isDark) {
@@ -816,11 +830,7 @@ function setTheme(theme, pin = true) {
     activeThemeMenuValue.textContent = "Default Light";
   }
 
-  if (pin) {
-    localStorage.setItem("color-scheme", theme);
-  } else {
-    localStorage.removeItem("color-scheme");
-  }
+  if (persist) prefs.set("color-scheme", theme);
 }
 
 // ----------------------------------------------------
@@ -1214,7 +1224,7 @@ function folderIconMarkup() {
 }
 
 function persistCollapsedFolders() {
-  localStorage.setItem(COLLAPSED_FOLDERS_KEY, JSON.stringify([...collapsedFolderIds]));
+  prefs.set(COLLAPSED_FOLDERS_KEY, JSON.stringify([...collapsedFolderIds]));
 }
 
 function toggleFolderCollapsed(sectionId) {
@@ -1955,7 +1965,7 @@ function updateMarkdownPreview() {
 // ----------------------------------------------------
 function setLayoutMode(mode) {
   currentLayoutMode = mode;
-  localStorage.setItem("scratchpad_layout_mode", mode);
+  prefs.set("scratchpad_layout_mode", mode);
 
   // Manage UI classes
   appContainer.classList.remove("mode-split", "mode-preview");
@@ -1989,7 +1999,7 @@ function applyEditorZoom(value, { persist = true } = {}) {
   zoomInBtn.disabled = currentEditorZoom >= MAX_EDITOR_ZOOM;
 
   if (persist) {
-    localStorage.setItem("scratchpad_editor_zoom", String(currentEditorZoom));
+    prefs.set("scratchpad_editor_zoom", String(currentEditorZoom));
   }
   scheduleFindHighlightRedraw(80);
 }
@@ -2002,7 +2012,7 @@ function applyEditorLineSpacing(value, { persist = true } = {}) {
   lineSpacingIncreaseBtn.disabled = editorLineSpacing >= MAX_EDITOR_LINE_SPACING;
 
   if (persist) {
-    localStorage.setItem("scratchpad_editor_line_spacing", String(editorLineSpacing));
+    prefs.set("scratchpad_editor_line_spacing", String(editorLineSpacing));
   }
   scheduleFindHighlightRedraw(80);
 }
@@ -2015,7 +2025,7 @@ function applyNotePreviewLines(value, { persist = true, render = true } = {}) {
   previewLinesIncreaseBtn.disabled = notePreviewLines >= MAX_NOTE_PREVIEW_LINES;
 
   if (persist) {
-    localStorage.setItem("scratchpad_note_preview_lines", String(notePreviewLines));
+    prefs.set("scratchpad_note_preview_lines", String(notePreviewLines));
   }
   if (render) {
     renderNoteList(searchInput.value);
@@ -2053,7 +2063,7 @@ function applyEditorLineNumbers(value, { persist = true, render = true } = {}) {
   lineNumbersToggle.setAttribute("aria-pressed", String(editorLineNumbersEnabled));
 
   if (persist) {
-    localStorage.setItem("scratchpad_editor_line_numbers", String(editorLineNumbersEnabled));
+    prefs.set("scratchpad_editor_line_numbers", String(editorLineNumbersEnabled));
   }
   if (render) {
     renderPrimaryEditor();
@@ -2068,7 +2078,7 @@ function applySyntaxHighlighting(value, { persist = true, render = true } = {}) 
   syntaxHighlightingToggle.setAttribute("aria-pressed", String(syntaxHighlightingEnabled));
 
   if (persist) {
-    localStorage.setItem("scratchpad_syntax_highlighting", String(syntaxHighlightingEnabled));
+    prefs.set("scratchpad_syntax_highlighting", String(syntaxHighlightingEnabled));
   }
   if (render) {
     updateHighlights();
@@ -2080,23 +2090,23 @@ function applySyntaxHighlighting(value, { persist = true, render = true } = {}) 
 }
 
 function loadViewPreferences() {
-  applyEditorZoom(localStorage.getItem("scratchpad_editor_zoom") ?? DEFAULT_EDITOR_ZOOM, {
+  applyEditorZoom(prefs.get("scratchpad_editor_zoom") ?? DEFAULT_EDITOR_ZOOM, {
     persist: false
   });
   applyEditorLineSpacing(
-    localStorage.getItem("scratchpad_editor_line_spacing") ?? DEFAULT_EDITOR_LINE_SPACING,
+    prefs.get("scratchpad_editor_line_spacing") ?? DEFAULT_EDITOR_LINE_SPACING,
     { persist: false }
   );
   applyNotePreviewLines(
-    localStorage.getItem("scratchpad_note_preview_lines") ?? DEFAULT_NOTE_PREVIEW_LINES,
+    prefs.get("scratchpad_note_preview_lines") ?? DEFAULT_NOTE_PREVIEW_LINES,
     { persist: false, render: false }
   );
   applySyntaxHighlighting(
-    localStorage.getItem("scratchpad_syntax_highlighting") ?? DEFAULT_SYNTAX_HIGHLIGHTING,
+    prefs.get("scratchpad_syntax_highlighting") ?? DEFAULT_SYNTAX_HIGHLIGHTING,
     { persist: false, render: false }
   );
   applyEditorLineNumbers(
-    localStorage.getItem("scratchpad_editor_line_numbers") ?? DEFAULT_EDITOR_LINE_NUMBERS,
+    prefs.get("scratchpad_editor_line_numbers") ?? DEFAULT_EDITOR_LINE_NUMBERS,
     { persist: false }
   );
 }
@@ -2389,7 +2399,7 @@ function copyHtmlToClipboard() {
 async function recoverInterruptedCollectionRestore() {
   if (!window.__TAURI__) return;
   try {
-    const recovered = await recoverLocalRestore(localStorage, restoreJournal);
+    const recovered = await recoverLocalRestore(webStorage, restoreJournal);
     localRestoreError = "";
     localCollection.setRestoreBlocked(false);
     if (recovered) showNotification("Interrupted local collection change rolled back; your previous collection was recovered");
@@ -2502,7 +2512,7 @@ async function collectionBackupAction(restoring) {
       await persistWorkspace({ dbPath: activeDbPath, ...candidate });
     } else {
       localRestoreStarted = true;
-      await replaceLocalCollection(localStorage, candidate, {
+      await replaceLocalCollection(webStorage, candidate, {
         ...restoreJournal,
         begin: async (values, content) => recordSafety(await restoreJournal.begin(values, content))
       }, safetyContent);
@@ -2599,7 +2609,7 @@ async function clearLocalCollectionAction() {
       throw new Error("Local collection changed or needs recovery; no clearing was started");
     }
     // A failed legacy-key removal must not re-import old notes after a clear/restart.
-    if (readStoredNotes(localStorage.getItem(LOCAL_NOTES_BACKUP_KEY))) {
+    if (readStoredNotes(webStorage.getItem(LOCAL_NOTES_BACKUP_KEY))) {
       throw new Error("Previously set-aside notes still need migration; restart the app before clearing");
     }
   };
@@ -2649,7 +2659,7 @@ async function clearLocalCollectionAction() {
     requireLocal();
     const safetyContent = serializeBackup({ notes, folders, trash });
     replacementStarted = true;
-    await replaceLocalCollection(localStorage, { notes: [], folders: [], trash: [] }, {
+    await replaceLocalCollection(webStorage, { notes: [], folders: [], trash: [] }, {
       ...restoreJournal,
       begin: async (values, content) => {
         const path = await restoreJournal.begin(values, content);
@@ -3522,6 +3532,7 @@ function loadLocalCollection(saved = localCollection.load()) {
   trash = saved.trash;
   trashNeedsSave = false;
   refreshTrashUi();
+  return saved;
 }
 
 function setRecoveryRequiredState() {
@@ -3690,7 +3701,7 @@ async function loadWorkspaceTrash(dbPath) {
 
 function loadCollapsedFolders() {
   try {
-    const saved = JSON.parse(localStorage.getItem(COLLAPSED_FOLDERS_KEY) || "[]");
+    const saved = JSON.parse(prefs.get(COLLAPSED_FOLDERS_KEY) || "[]");
     if (Array.isArray(saved)) {
       saved.filter((id) => typeof id === "string").forEach((id) => collapsedFolderIds.add(id));
     }
@@ -3707,7 +3718,7 @@ function adoptLegacyStashedNotes() {
   if (localCollection.blocked()) return false;
   let stashed = null;
   try {
-    stashed = readStoredNotes(localStorage.getItem(LOCAL_NOTES_BACKUP_KEY));
+    stashed = readStoredNotes(webStorage.getItem(LOCAL_NOTES_BACKUP_KEY));
   } catch (error) {
     console.error("Failed to read previously set-aside notes", error);
     return false;
@@ -3728,7 +3739,7 @@ function adoptLegacyStashedNotes() {
   }
 
   try {
-    localStorage.removeItem(LOCAL_NOTES_BACKUP_KEY);
+    webStorage.removeItem(LOCAL_NOTES_BACKUP_KEY);
   } catch (error) {
     console.error("Failed to clear previously set-aside notes", error);
   }
@@ -3876,7 +3887,7 @@ async function connectDatabaseImpl() {
   let preferenceSaved = true;
   try {
     await invoke("set_last_workspace", { dbPath: path });
-    localStorage.removeItem("scratchpad_active_db");
+    prefs.remove(LEGACY_WORKSPACE_KEY);
   } catch (err) {
     preferenceSaved = false;
     console.error("Failed to remember workspace", err);
@@ -3904,15 +3915,15 @@ async function disconnectDatabaseImpl() {
 
   activeDbPath = null;
   resetWorkspaceSaveTracking();
-  localStorage.removeItem("scratchpad_active_db");
+  prefs.remove(LEGACY_WORKSPACE_KEY);
 
   // The local-only collection was never written over while the workspace was
   // connected, so it is simply still there.
-  loadLocalCollection();
+  const localSnapshot = loadLocalCollection();
   if (!localCollection.blocked()) notes = normalizeNoteFolderAssignments(notes, folders);
 
   let initializedSaved = true;
-  if (notes.length === 0 && localStorage.getItem(LOCAL_NOTES_KEY) === null && !localCollection.blocked()) {
+  if (notes.length === 0 && !localCollection.blocked() && localSnapshot.raw[LOCAL_NOTES_KEY] === null) {
     // This is transition-owned initialization, not a user mutation. Keep the
     // public createNote guard closed until the whole collection switch ends.
     notes = [createNoteRecord("Untitled Scratchpad", "", null)];
@@ -5360,10 +5371,11 @@ function closeThemeModal() {
 }
 
 function loadSavedThemes() {
+  const savedThemes = prefs.get("scratchpad_custom_themes");
+  customThemeStorageUnreadable = savedThemes === undefined;
   try {
-    const saved = localStorage.getItem("scratchpad_custom_themes");
-    if (saved) {
-      const parsedThemes = JSON.parse(saved);
+    if (savedThemes) {
+      const parsedThemes = JSON.parse(savedThemes);
       if (Array.isArray(parsedThemes)) {
         storedCustomThemes = parsedThemes;
         refreshCustomThemes();
@@ -5371,38 +5383,33 @@ function loadSavedThemes() {
     }
   } catch (e) {}
 
-  const storedThemeId = localStorage.getItem("scratchpad_active_theme");
+  const storedThemeId = prefs.get("scratchpad_active_theme");
   const savedThemeId = LEGACY_THEME_IDS[storedThemeId] || storedThemeId;
   const themeExists = [...PRESET_THEMES, ...customThemes]
     .some((theme) => theme.id === savedThemeId);
 
-  if (savedThemeId && themeExists) {
-    if (savedThemeId !== storedThemeId) {
-      localStorage.setItem("scratchpad_active_theme", savedThemeId);
-    }
-    applyTheme(savedThemeId);
-  } else {
-    applyTheme("default-dark");
-  }
+  // A fallback theme is temporary if a stored selection could not be loaded.
+  const persist = storedThemeId !== undefined && (themeExists || !customThemeStorageUnreadable);
+  applyTheme(themeExists ? savedThemeId : "default-dark", { persist });
 }
 
-function applyTheme(themeId) {
+function applyTheme(themeId, { persist = true } = {}) {
   activeThemeId = themeId;
-  localStorage.setItem("scratchpad_active_theme", themeId);
+  if (persist) prefs.set("scratchpad_active_theme", themeId);
 
   const root = document.documentElement;
   const themeBtnText = document.getElementById("theme-btn-text");
 
   if (themeId === "default-dark") {
     clearCustomThemeStyles();
-    setTheme("dark");
+    setTheme("dark", persist);
     if (themeBtnText) themeBtnText.textContent = "Theme: Default Dark";
     renderThemeGrid();
     return;
   }
   if (themeId === "default-light") {
     clearCustomThemeStyles();
-    setTheme("light");
+    setTheme("light", persist);
     if (themeBtnText) themeBtnText.textContent = "Theme: Default Light";
     renderThemeGrid();
     return;
@@ -5542,9 +5549,10 @@ function refreshCustomThemes() {
 function saveCustomThemes(themes) {
   // Preserve original records, including unsupported optional colors, until
   // the user explicitly replaces or deletes that particular theme.
-  localStorage.setItem("scratchpad_custom_themes", JSON.stringify(themes));
+  if (customThemeStorageUnreadable || !prefs.set("scratchpad_custom_themes", JSON.stringify(themes))) return false;
   storedCustomThemes = themes;
   refreshCustomThemes();
+  return true;
 }
 
 async function promptImportError(title, message) {
@@ -5646,8 +5654,11 @@ function renderThemeGrid() {
 }
 
 function deleteCustomTheme(themeId) {
-  saveCustomThemes(storedCustomThemes.filter((theme, index) =>
-    customThemeId(theme?.id, index) !== themeId));
+  const remaining = storedCustomThemes.filter((theme, index) => customThemeId(theme?.id, index) !== themeId);
+  if (!saveCustomThemes(remaining)) {
+    showNotification("Could not save custom themes");
+    return;
+  }
   if (activeThemeId === themeId) {
     applyTheme("default-dark");
   } else {
@@ -5713,7 +5724,12 @@ async function processImportedTheme(content, fileName) {
   if (existingIdx !== -1) updated[existingIdx] = theme;
   else updated.push(theme);
 
-  saveCustomThemes(updated);
+  if (!saveCustomThemes(updated)) {
+    await promptImportError("Theme Import Error", customThemeStorageUnreadable
+      ? "Could not read saved themes. Restart Scratchpad to retry before importing."
+      : "Could not save the imported theme.");
+    return;
+  }
   applyTheme(theme.id);
 }
 

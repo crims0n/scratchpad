@@ -10,6 +10,32 @@ export const LOCAL_TRASH_KEY = "scratchpad_trash";
 export const LOCAL_NOTES_BACKUP_KEY = "scratchpad_local_notes";
 export const LOCAL_RECOVERY_KEY = "scratchpad_local_recovery";
 
+// UI preferences can fall back for this session. A failed read returns
+// undefined so callers that migrate existing data can distinguish it from null.
+export function createPreferences(storage) {
+  return {
+    get(key) {
+      try { return storage.getItem(key); } catch { return undefined; }
+    },
+    set(key, value) {
+      try {
+        storage.setItem(key, value);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    remove(key) {
+      try {
+        storage.removeItem(key);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+  };
+}
+
 // Unlike the legacy readers below, these distinguish missing/empty collections
 // from damaged data. Never normalize away records before validating them.
 export function parseLocalNotes(raw) {
@@ -94,15 +120,29 @@ export function createLocalCollectionStorage(storage, archive = null) {
     return snapshot;
   }
 
+  function readRecoveryValue(key, errors) {
+    try {
+      return storage.getItem(key);
+    } catch (error) {
+      errors[key] = String(error?.message || error);
+      return undefined;
+    }
+  }
+
   function recoverySnapshot() {
+    const readErrors = {};
+    const stashedNotes = readRecoveryValue(LOCAL_NOTES_BACKUP_KEY, readErrors);
+    const legacyRecovery = readRecoveryValue(LOCAL_RECOVERY_KEY, readErrors);
+    const values = { ...snapshot.raw };
+    if (stashedNotes !== undefined) values[LOCAL_NOTES_BACKUP_KEY] = stashedNotes;
     return {
       schemaVersion: 1, kind: "scratchpad-local-recovery", capturedAt: new Date().toISOString(),
       // Raw strings are deliberate: malformed JSON must survive byte-for-byte.
-      values: { ...snapshot.raw, [LOCAL_NOTES_BACKUP_KEY]: storage.getItem(LOCAL_NOTES_BACKUP_KEY) },
-      errors: snapshot.errors, unreadableKeys: snapshot.readFailures,
+      values, errors: { ...snapshot.errors, ...readErrors },
+      unreadableKeys: [...snapshot.readFailures, ...Object.keys(readErrors)],
       // One-time compatibility with recovery copies made by earlier builds.
       // New archives never embed another native archive.
-      legacyRecovery: storage.getItem(LOCAL_RECOVERY_KEY)
+      legacyRecovery
     };
   }
 
@@ -114,10 +154,19 @@ export function createLocalCollectionStorage(storage, archive = null) {
     const copies = archive ? await archive.readCopies() : [];
     archiveAvailable = copies.length > 0;
     const current = blocked() ? recoverySnapshot() : null;
-    const legacy = !blocked() ? storage.getItem(LOCAL_RECOVERY_KEY) : null;
-    if (!current && !legacy && !copies.length) throw new Error("There is no preserved recovery data to export");
-    return JSON.stringify({ schemaVersion: 2, kind: "scratchpad-local-recovery-export",
-      current, legacyRecovery: legacy, preservedCopies: copies }, null, 2);
+    const errors = {};
+    const legacy = current ? null : readRecoveryValue(LOCAL_RECOVERY_KEY, errors);
+    if (!current && !legacy && !copies.length) {
+      if (legacy === undefined) throw new Error(`Could not read preserved recovery data: ${errors[LOCAL_RECOVERY_KEY]}`);
+      throw new Error("There is no preserved recovery data to export");
+    }
+    const result = { schemaVersion: 2, kind: "scratchpad-local-recovery-export",
+      current, legacyRecovery: legacy, preservedCopies: copies };
+    if (legacy === undefined) {
+      result.unreadableKeys = [LOCAL_RECOVERY_KEY];
+      result.errors = errors;
+    }
+    return JSON.stringify(result, null, 2);
   }
 
   async function replaceUnreadable(checkCurrent = () => {}) {
@@ -136,6 +185,7 @@ export function createLocalCollectionStorage(storage, archive = null) {
     };
     checkSource();
     const copy = recoverySnapshot();
+    if (copy.unreadableKeys.length) throw new Error("Storage could not be read; retry reading before replacing data");
     // The adapter must durably save and verify an independent copy outside
     // localStorage before returning. Do not write a large archive or even a
     // pointer into the already quota-constrained source storage.
@@ -145,12 +195,11 @@ export function createLocalCollectionStorage(storage, archive = null) {
     }
     archiveAvailable = true;
     checkSource(); // Reads/switches/close requests may race the asynchronous save.
-    for (const key of Object.keys(source.errors)) storage.setItem(key, "[]");
     // The legacy copy is now in the verified native file, so it no longer needs
     // to occupy webview quota. Never remove a legacy value changed meanwhile.
-    if (copy.legacyRecovery !== null && storage.getItem(LOCAL_RECOVERY_KEY) === copy.legacyRecovery) {
-      storage.removeItem(LOCAL_RECOVERY_KEY);
-    }
+    const removeLegacy = copy.legacyRecovery !== null && storage.getItem(LOCAL_RECOVERY_KEY) === copy.legacyRecovery;
+    for (const key of Object.keys(source.errors)) storage.setItem(key, "[]");
+    if (removeLegacy) storage.removeItem(LOCAL_RECOVERY_KEY);
     return load();
   }
 
