@@ -202,6 +202,39 @@ test("failed local MCP edits keep their failure status across canceled exports u
   assert.equal(app.read("scratchpad_notes")[0].content, `${note.content}\nAppended`);
 });
 
+test("a failed local collection retry leaves an MCP creation staged until it can be saved", async t => {
+  let failedWrite;
+  const app = await boot(t, {
+    storage: { scratchpad_notes: [note] },
+    handlers: { start_mcp_server: () => ({ command: "/scratchpad", args: ["--mcp-stdio"] }) },
+    beforeBoot: window => {
+      failedWrite = failStorage(t, window, "setItem", ["scratchpad_folders"], "QuotaExceededError");
+    }
+  });
+  app.click("new-note-btn");
+  app.click("agent-access-toggle-btn");
+  await app.settle();
+  app.click("mcp-permission-create_note");
+  await app.settle();
+
+  const { collectionId } = app.invocations.findLast(call => call.command === "update_mcp_snapshot").args;
+  const args = { collectionId, requestId: "create-after-failure", title: "Agent note", folderId: null };
+  const send = async ticket => {
+    await app.emit("mcp-write-request", { ticket, operation: "create_note", arguments: args });
+    return app.invocations.findLast(call => call.command === "complete_mcp_write" && call.args.ticket === ticket).args.result;
+  };
+
+  assert.equal((await send("first")).ok, false);
+  assert.ok(!app.sidebarTitles().includes(args.title));
+  assert.ok(!app.read("scratchpad_notes").some(candidate => candidate.title === args.title));
+
+  failedWrite.mock.restore();
+  const saved = await send("retry");
+  assert.equal(saved.ok, true);
+  assert.equal((await send("repeat")).note.id, saved.note.id);
+  assert.equal(app.read("scratchpad_notes").filter(candidate => candidate.title === args.title).length, 1);
+});
+
 test("emptying local trash after a quota failure persists pending notes and restores Saved status", async t => {
   let failedWrite;
   const trashed = {

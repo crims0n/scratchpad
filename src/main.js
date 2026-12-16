@@ -460,26 +460,19 @@ const mcpWriter = createMcpWriter({
   },
   enqueue: enqueueWorkspaceOperation,
   persist: async (candidate, operation) => {
-    if (candidate.dbPath) {
-      await persistWorkspace(candidate);
-    } else {
-      const saveAll = trashNeedsSave || localCollectionSaveFailed;
-      const result = trashNeedsSave
-        ? persistNotesAndTrashLocally(collectionStorage, candidate.notes, candidate.trash)
-        : saveAll || !["create_folder", "rename_folder", "delete_folder"].includes(operation)
-          ? persistNotesLocally(collectionStorage, candidate.notes)
-          : persistFoldersLocally(collectionStorage, candidate.folders);
-      if (!result.ok) throw new Error("Could not save MCP write to local storage");
-      if (saveAll) {
-        const folderResult = persistFoldersLocally(collectionStorage, candidate.folders);
-        if (!folderResult.ok) throw new Error("Could not save folders to local storage");
-        if (localCollectionSaveFailed) {
-          localCollectionSaveFailed = false;
-          if (noteSaveDebounceTimers.size === 0) setSavedState({ preserveNotification: true });
-        }
-      }
-      trashNeedsSave = false;
+    if (candidate.dbPath) return persistWorkspace(candidate);
+
+    if (trashNeedsSave || localCollectionSaveFailed) {
+      // Edits and deletions already live in the collection. Finish saving that
+      // collection before writing a staged creation and publishing it to the UI.
+      if (!saveLocalCollection()) throw new Error("Could not save pending local collection changes");
+      if (operation !== "create_note" && operation !== "create_folder") return;
     }
+
+    const result = ["create_folder", "rename_folder", "delete_folder"].includes(operation)
+      ? persistFoldersLocally(collectionStorage, candidate.folders)
+      : persistNotesLocally(collectionStorage, candidate.notes);
+    if (!result.ok) throw new Error("Could not save MCP write to local storage");
   },
   publish: ({ note, folder }) => {
     if (note) {
@@ -587,6 +580,7 @@ async function persistTrashState(nextNotes, nextTrash) {
     }
     trashNeedsSave = false;
   } catch (error) {
+    if (!activeDbPath && trashNeedsSave) localCollectionSaveFailed = true;
     setSaveFailedState();
     throw error;
   }
@@ -1608,6 +1602,10 @@ function saveNotesToStorage({ noteId = activeNoteId, syncWorkspace = false } = {
     });
   }
 
+  return Promise.resolve(saveLocalCollection());
+}
+
+function saveLocalCollection() {
   const localResult = persistLocalCollection();
   const previousSaveFailed = localCollectionSaveFailed;
   localCollectionSaveFailed = !localResult.ok;
@@ -1622,7 +1620,7 @@ function saveNotesToStorage({ noteId = activeNoteId, syncWorkspace = false } = {
     }
   }
 
-  return Promise.resolve(localResult.ok);
+  return localResult.ok;
 }
 
 function persistLocalCollection() {
