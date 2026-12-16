@@ -231,3 +231,11 @@ test("Markdown emphasis pairs matching delimiters, allows one-character content,
   assert.deepEqual(code("```a`` `c`"), ["`c`"]);
   assert.deepEqual(code("``a` b"), []);
 });
+
+test("very large documents skip syntax colours but keep Find marks", async () => {
+  const { MAX_HIGHLIGHT_CHARACTERS } = await import("../src/syntax-highlighting.js");
+  const large = "**bold** ".repeat(Math.ceil((MAX_HIGHLIGHT_CHARACTERS + 1) / 9));
+  const ranges = tokens(large, { format: "MD", matches: [{ start: 0, end: 4 }] });
+  assert.deepEqual(ranges.map(range => range.className), ["find-match"]);
+  assert.ok(tokens("**bold**", { format: "MD" }).some(range => range.className === "syntax-emphasis"));
+});

@@ -2813,6 +2813,8 @@ function exportAsMarkdownFile() {
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
+      // The download reads the URL after click() returns; release it shortly after.
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
       showNotification(`Exported as ${fileName}`);
     }
   }
@@ -5794,7 +5796,8 @@ function exportThemeData(data, name) {
   a.href = url;
   a.download = `${name.toLowerCase().replace(/\s+/g, "-")}-theme.json`;
   a.click();
-  URL.revokeObjectURL(url);
+  // Revoking in the same task can cancel the download before it reads the URL.
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 // Boot up!
