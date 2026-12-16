@@ -31,7 +31,8 @@ function componentValue(token, full) {
   // accept "" (from a bare "%"), "Infinity" and hex like "0x10".
   const match = token.match(/^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(%?)$/i);
   if (!match) return NaN;
-  return match[2] ? (Number(match[1]) / 100) * full : Number(match[1]);
+  const value = match[2] ? (Number(match[1]) / 100) * full : Number(match[1]);
+  return Number.isFinite(value) ? value : NaN;
 }
 
 // Splits "12 34 56 / 0.5", "12, 34, 56, 0.5" and "1 1 1" alike.
