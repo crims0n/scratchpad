@@ -7,13 +7,15 @@ import {
 } from "./vendor/codemirror.js";
 
 const parsers = { MD: markdownParser, JSON: jsonParser, XML: xmlParser, YAML: yamlParser };
+// Formats are plain strings; never resolve one through Object.prototype.
+const parserFor = format => typeof format === "string" && Object.hasOwn(parsers, format) ? parsers[format] : null;
 export const foldingFormatEffect = StateEffect.define();
 // Bound synchronous parsing until folding uses incremental language support.
 export const MAX_FOLD_CHARACTERS = 100_000;
 export const MAX_FOLD_LINES = 10_000;
 
 export function canFoldDocument(doc, format) {
-  return Boolean(parsers[format]) && doc.length <= MAX_FOLD_CHARACTERS && doc.lines <= MAX_FOLD_LINES;
+  return Boolean(parserFor(format)) && doc.length <= MAX_FOLD_CHARACTERS && doc.lines <= MAX_FOLD_LINES;
 }
 
 function tagName(node, source) {
@@ -25,7 +27,7 @@ function tagName(node, source) {
 // comments, fenced code, or scalar blocks. Only complete, multiline boundaries
 // become candidates. Each gutter line offers its outermost candidate.
 export function getFormatFoldRanges(source, format) {
-  const parser = parsers[format];
+  const parser = parserFor(format);
   if (!parser || source.length > MAX_FOLD_CHARACTERS) return [];
   const doc = typeof source === "string" ? EditorState.create({ doc: source }).doc : source;
   if (!canFoldDocument(doc, format)) return [];

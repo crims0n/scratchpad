@@ -36,8 +36,8 @@ function clampPosition(value, position) {
 
 export function getMarkdownTemplateEdit(value, selectionStart, selectionEnd, templateName) {
   const source = String(value ?? "");
+  if (typeof templateName !== "string" || !Object.hasOwn(TEMPLATES, templateName)) return null;
   const template = TEMPLATES[templateName];
-  if (!template) return null;
 
   const start = clampPosition(source, selectionStart);
   const end = Math.max(start, clampPosition(source, selectionEnd));

@@ -194,7 +194,7 @@ function buildCsvClasses(text) {
 function buildFormatClasses(text, format, highlighter) {
   if (format === "MD") return buildMarkdownClasses(text);
   if (format === "CSV") return buildCsvClasses(text);
-  const language = FORMAT_LANGUAGES[format];
+  const language = typeof format === "string" && Object.hasOwn(FORMAT_LANGUAGES, format) ? FORMAT_LANGUAGES[format] : null;
   if (!language || !withSplLanguage(highlighter)?.getLanguage?.(language)) return [];
 
   try {

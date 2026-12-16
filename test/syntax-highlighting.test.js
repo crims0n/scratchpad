@@ -210,3 +210,10 @@ test("preview highlighting only processes supported, explicitly labeled fences",
   assert.equal(container.querySelector(".hljs-keyword").textContent, "const");
   assert.equal(container.querySelector(".language-madeup").textContent, "plain");
 });
+
+test("formats never resolve a highlight language through Object.prototype", () => {
+  for (const format of ["toString", "constructor", "__proto__", "valueOf"]) {
+    assert.doesNotThrow(() => tokens('{"a": 1}', { format }), format);
+    assert.equal(tokens('{"a": 1}', { format }).some(range => range.className?.startsWith("syntax-")), false, format);
+  }
+});

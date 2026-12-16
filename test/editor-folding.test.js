@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import assert from "node:assert/strict";
 import test from "node:test";
-import { getFormatFoldRanges, editorFolding, foldingFormatEffect, getEditorFolds, MAX_FOLD_CHARACTERS, MAX_FOLD_LINES } from "../src/editor-folding.js";
+import { canFoldDocument, getFormatFoldRanges, editorFolding, foldingFormatEffect, getEditorFolds, MAX_FOLD_CHARACTERS, MAX_FOLD_LINES } from "../src/editor-folding.js";
 import { EditorState, foldEffect, markdownParser, jsonParser, xmlParser, yamlParser } from "../src/vendor/codemirror.js";
 
 function sections(source, format) {
@@ -109,5 +109,13 @@ test("crossing either folding limit expands folds and shrinking restores candida
     assert.deepEqual(getFormatFoldRanges(state.doc, "MD"), []);
     state = state.update({ changes: { from: doc.length, to: state.doc.length } }).state;
     assert.equal(getFormatFoldRanges(state.doc, "MD").length, 1);
+  }
+});
+
+test("formats never resolve a parser through Object.prototype", () => {
+  const doc = EditorState.create({ doc: "{\n  \"a\": 1\n}" }).doc;
+  for (const format of ["toString", "constructor", "__proto__", "valueOf"]) {
+    assert.equal(canFoldDocument(doc, format), false, format);
+    assert.deepEqual(getFormatFoldRanges("{\n  \"a\": 1\n}", format), [], format);
   }
 });
