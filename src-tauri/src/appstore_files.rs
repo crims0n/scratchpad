@@ -117,6 +117,7 @@ pub(crate) fn allow_sqlite_sidecars(database: &Path) -> Result<(), String> {
     }
     autoreleasepool(|_| {
         let database_url = NSURL::fileURLWithPath(&NSString::from_str(path));
+        let mut registered: Vec<Retained<SidecarPresenter>> = Vec::new();
         for suffix in SQLITE_SIDECAR_SUFFIXES {
             let sidecar = NSString::from_str(&format!("{path}{suffix}"));
             let presenter = SidecarPresenter::alloc().set_ivars(PresentedItem {
@@ -138,11 +139,21 @@ pub(crate) fn allow_sqlite_sidecars(database: &Path) -> Result<(), String> {
                     Some(&mut error),
                     &accessor,
                 );
-            // File coordination keeps using a registered presenter.
-            std::mem::forget(presenter);
+            registered.push(presenter);
             if error.is_some() {
+                // Unregister this attempt's presenters so a retry starts clean
+                // instead of stacking duplicate registrations and queues.
+                for presenter in &registered {
+                    let protocol = ProtocolObject::<dyn NSFilePresenter>::from_ref(&**presenter);
+                    NSFileCoordinator::removeFilePresenter(protocol);
+                }
                 return Err(UNAVAILABLE.to_string());
             }
+        }
+        // File coordination keeps using registered presenters for the rest of
+        // the process, so keep them alive only once every sidecar succeeded.
+        for presenter in registered {
+            std::mem::forget(presenter);
         }
         Ok(())
     })?;
