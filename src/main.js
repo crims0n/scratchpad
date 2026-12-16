@@ -448,7 +448,10 @@ const mcpWriter = createMcpWriter({
       console.error("Could not render MCP folder rename", error);
     }
   },
-  mutationSaveFailed: setSaveFailedState,
+  mutationSaveFailed: () => {
+    if (!activeDbPath) localCollectionSaveFailed = true;
+    setSaveFailedState();
+  },
   mutationSaved: (id, revision, operation) => {
     const changingFolder = operation === "rename_folder";
     const item = (changingFolder ? folders : notes).find(item => item.id === id);
@@ -460,15 +463,20 @@ const mcpWriter = createMcpWriter({
     if (candidate.dbPath) {
       await persistWorkspace(candidate);
     } else {
+      const saveAll = trashNeedsSave || localCollectionSaveFailed;
       const result = trashNeedsSave
         ? persistNotesAndTrashLocally(collectionStorage, candidate.notes, candidate.trash)
-        : ["create_folder", "rename_folder", "delete_folder"].includes(operation)
-          ? persistFoldersLocally(collectionStorage, candidate.folders)
-          : persistNotesLocally(collectionStorage, candidate.notes);
+        : saveAll || !["create_folder", "rename_folder", "delete_folder"].includes(operation)
+          ? persistNotesLocally(collectionStorage, candidate.notes)
+          : persistFoldersLocally(collectionStorage, candidate.folders);
       if (!result.ok) throw new Error("Could not save MCP write to local storage");
-      if (trashNeedsSave) {
+      if (saveAll) {
         const folderResult = persistFoldersLocally(collectionStorage, candidate.folders);
         if (!folderResult.ok) throw new Error("Could not save folders to local storage");
+        if (localCollectionSaveFailed) {
+          localCollectionSaveFailed = false;
+          if (noteSaveDebounceTimers.size === 0) setSavedState({ preserveNotification: true });
+        }
       }
       trashNeedsSave = false;
     }
@@ -549,6 +557,9 @@ const trashUi = createTrashUi({
       const result = emptyTrashLocally(collectionStorage, notes, nextTrash);
       if (!result.ok) { setSaveFailedState(); throw result.error; }
       trashNeedsSave = false;
+      if (localCollectionSaveFailed && persistFoldersLocally(collectionStorage, folders).ok) {
+        localCollectionSaveFailed = false;
+      }
     }
     trash = nextTrash;
     if (noteSaveDebounceTimers.size === 0) setSavedState();
@@ -570,6 +581,9 @@ async function persistTrashState(nextNotes, nextTrash) {
     else {
       const result = persistNotesAndTrashLocally(collectionStorage, nextNotes, nextTrash);
       if (!result.ok) throw result.error;
+      if (localCollectionSaveFailed && persistFoldersLocally(collectionStorage, folders).ok) {
+        localCollectionSaveFailed = false;
+      }
     }
     trashNeedsSave = false;
   } catch (error) {
