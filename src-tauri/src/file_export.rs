@@ -4,12 +4,31 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::Path;
 
+// Directory fsync is best-effort durability. FAT32/exFAT, SMB, and many FUSE
+// mounts refuse it, and by then the rename has already published the file, so
+// reporting failure would tell the user a successful export did not happen.
 pub(crate) fn sync_directory(_directory: &Path) -> Result<(), String> {
     #[cfg(unix)]
-    fs::File::open(_directory)
-        .and_then(|file| file.sync_all())
-        .map_err(|error| error.to_string())?;
+    tolerate_unsupported_sync(fs::File::open(_directory).and_then(|file| file.sync_all()))?;
     Ok(())
+}
+
+#[cfg_attr(not(unix), allow(dead_code))]
+fn tolerate_unsupported_sync(result: std::io::Result<()>) -> Result<(), String> {
+    use std::io::ErrorKind;
+    // macOS ENOTSUP (45) is distinct from EOPNOTSUPP and has no ErrorKind.
+    const MACOS_ENOTSUP: i32 = 45;
+    match result {
+        Err(error)
+            if matches!(
+                error.kind(),
+                ErrorKind::InvalidInput | ErrorKind::Unsupported | ErrorKind::ReadOnlyFilesystem
+            ) || (cfg!(target_os = "macos") && error.raw_os_error() == Some(MACOS_ENOTSUP)) =>
+        {
+            Ok(())
+        }
+        result => result.map_err(|error| error.to_string()),
+    }
 }
 
 pub(crate) fn write_new_verified(path: &Path, content: &str) -> Result<(), String> {
@@ -124,6 +143,26 @@ mod tests {
     use super::*;
     #[cfg(all(feature = "appstore", target_os = "macos"))]
     use std::path::PathBuf;
+
+    #[test]
+    fn directory_sync_ignores_filesystems_that_cannot_sync_directories() {
+        use std::io::{Error, ErrorKind};
+        for kind in [
+            ErrorKind::InvalidInput,
+            ErrorKind::Unsupported,
+            ErrorKind::ReadOnlyFilesystem,
+        ] {
+            assert_eq!(tolerate_unsupported_sync(Err(Error::from(kind))), Ok(()));
+        }
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            tolerate_unsupported_sync(Err(Error::from_raw_os_error(45))),
+            Ok(())
+        );
+        assert!(tolerate_unsupported_sync(Err(Error::from(ErrorKind::PermissionDenied))).is_err());
+        assert!(tolerate_unsupported_sync(Err(Error::other("I/O error"))).is_err());
+        assert_eq!(tolerate_unsupported_sync(Ok(())), Ok(()));
+    }
 
     #[cfg(unix)]
     #[test]

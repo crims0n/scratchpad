@@ -45,7 +45,7 @@ export async function bootApp({ storage = {}, handlers = {}, instance = 1, windo
       return `/tmp/recovery-${recoveryCopies.length}.json`;
     }
     if (command === "has_local_recovery_copies") return recoveryCopies.length > 0;
-    if (command === "read_local_recovery_copies") return [...recoveryCopies];
+    if (command === "read_local_recovery_copies") return { copies: [...recoveryCopies], unreadableCopies: [] };
     if (command === "load_db_folders" || command === "load_db_trash") return [];
     return null;
   }

@@ -18,7 +18,7 @@ function memory(values = {}) {
 function nativeArchive() {
   const copies = [];
   return { copies, saveCopy: async content => { copies.push(content); return "/tmp/recovery.json"; },
-    hasCopies: async () => copies.length > 0, readCopies: async () => [...copies] };
+    hasCopies: async () => copies.length > 0, readCopies: async () => ({ copies: [...copies], unreadableCopies: [] }) };
 }
 
 test("strict local readers accept empty collections and legacy optional fields", () => {
@@ -118,6 +118,20 @@ test("recovery export includes readable data when either legacy read fails and l
     assert.deepEqual(archive.copies, []);
     assert.deepEqual(disk.data, before);
   }
+});
+
+test("unreadable native copies are named in the export without hiding readable ones", async () => {
+  const unreadableCopies = [{ path: "/data/recovery-1-damaged.json", error: "stream did not contain valid UTF-8" }];
+  const archive = { saveCopy: async () => "/tmp/recovery.json", hasCopies: async () => true,
+    readCopies: async () => ({ copies: [], unreadableCopies }) };
+  const local = createLocalCollectionStorage(memory({ [LOCAL_NOTES_KEY]: JSON.stringify([note]) }), archive);
+  local.load();
+  const exported = JSON.parse(await local.recoveryData());
+  assert.deepEqual(exported.preservedCopies, []);
+  assert.deepEqual(exported.unreadableCopies, unreadableCopies);
+  assert.equal(local.hasArchive(), true);
+  archive.readCopies = async () => ({ copies: ["saved native copy"], unreadableCopies: [] });
+  assert.equal(Object.hasOwn(JSON.parse(await local.recoveryData()), "unreadableCopies"), false);
 });
 
 test("a legacy read failure permits export of native copies from an otherwise healthy collection", async () => {

@@ -151,17 +151,21 @@ export function createLocalCollectionStorage(storage, archive = null) {
   }
 
   async function recoveryData() {
-    const copies = archive ? await archive.readCopies() : [];
-    archiveAvailable = copies.length > 0;
+    const { copies, unreadableCopies } = archive
+      ? await archive.readCopies()
+      : { copies: [], unreadableCopies: [] };
+    archiveAvailable = copies.length > 0 || unreadableCopies.length > 0;
     const current = blocked() ? recoverySnapshot() : null;
     const errors = {};
     const legacy = current ? null : readRecoveryValue(LOCAL_RECOVERY_KEY, errors);
-    if (!current && !legacy && !copies.length) {
+    if (!current && !legacy && !copies.length && !unreadableCopies.length) {
       if (legacy === undefined) throw new Error(`Could not read preserved recovery data: ${errors[LOCAL_RECOVERY_KEY]}`);
       throw new Error("There is no preserved recovery data to export");
     }
     const result = { schemaVersion: 2, kind: "scratchpad-local-recovery-export",
       current, legacyRecovery: legacy, preservedCopies: copies };
+    // Name damaged copies so they can still be recovered by hand.
+    if (unreadableCopies.length) result.unreadableCopies = unreadableCopies;
     if (legacy === undefined) {
       result.unreadableKeys = [LOCAL_RECOVERY_KEY];
       result.errors = errors;
