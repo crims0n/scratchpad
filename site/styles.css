@@ -8,7 +8,7 @@
   --panel-solid: #111625;
   --text: #e8eaf2;
   --muted: #969daf;
-  --subtle: #626a7e;
+  --subtle: #8a92a6;
   --purple: #a855f7;
   --purple-light: #c084fc;
   --purple-dark: #7e22ce;
@@ -239,7 +239,7 @@ h1 span {
   align-items: center;
   justify-content: center;
   border-radius: 8px;
-  background: linear-gradient(135deg, var(--purple), var(--purple-dark));
+  background: linear-gradient(135deg, #9333ea, var(--purple-dark));
   color: white;
   font-size: 0.94rem;
   font-weight: 750;
