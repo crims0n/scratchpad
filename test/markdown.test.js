@@ -116,3 +116,15 @@ test("URL policy rejects obfuscated active schemes", () => {
   assert.equal(isSafeMarkdownUrl("https://example.com"), true);
   assert.equal(isSafeMarkdownUrl("https://example.com/image.png", true), false);
 });
+
+test("unwrapping a disallowed element with a huge child list does not overflow the stack", () => {
+  const html = sanitizeMarkdownHtml(`<span>${"a<br>".repeat(150_000)}</span>`);
+  assert.equal(html, "a<br>".repeat(150_000));
+});
+
+test("table alignment is normalized to the lowercase values export CSS matches", () => {
+  const html = sanitizeMarkdownHtml('<table><tr><th align="CENTER">a</th><td align="Right">b</td><td align="justify">c</td></tr></table>');
+  assert.match(html, /<th align="center">a<\/th>/);
+  assert.match(html, /<td align="right">b<\/td>/);
+  assert.match(html, /<td>c<\/td>/);
+});

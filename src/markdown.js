@@ -74,7 +74,11 @@ export function sanitizeMarkdownHtml(html) {
       return;
     }
     if (!MARKDOWN_ALLOWED_TAGS.has(tag)) {
-      element.replaceWith(...element.childNodes);
+      // Spreading a huge child list into replaceWith() can exceed the
+      // engine's argument limit. Moving children into a fragment stays linear.
+      const children = element.ownerDocument.createDocumentFragment();
+      while (element.firstChild) children.appendChild(element.firstChild);
+      element.replaceWith(children);
       return;
     }
 
@@ -115,7 +119,10 @@ export function sanitizeMarkdownHtml(html) {
 
     if ((tag === "td" || tag === "th") && element.hasAttribute("align")) {
       const align = element.getAttribute("align").toLowerCase();
-      if (!["left", "center", "right"].includes(align)) {
+      if (["left", "center", "right"].includes(align)) {
+        // Exported HTML matches these with case-sensitive attribute selectors.
+        element.setAttribute("align", align);
+      } else {
         element.removeAttribute("align");
       }
     }
