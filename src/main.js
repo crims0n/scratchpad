@@ -339,7 +339,7 @@ let workspaceEditGeneration = 0;
 let collectionSyncDirty = 0;
 let workspaceSaveFailed = false;
 let isClosing = false;
-let localMirrorFailureNotified = false;
+let localCollectionSaveFailed = false;
 let notificationSequence = 0;
 let activeNotification = null;
 let currentEditorZoom = DEFAULT_EDITOR_ZOOM;
@@ -1595,14 +1595,16 @@ function saveNotesToStorage({ noteId = activeNoteId, syncWorkspace = false } = {
   }
 
   const localResult = persistLocalCollection();
+  const previousSaveFailed = localCollectionSaveFailed;
+  localCollectionSaveFailed = !localResult.ok;
 
   if (localResult.ok) {
-    localMirrorFailureNotified = false;
+    if (noteSaveDebounceTimers.size === 0) setSavedState({ preserveNotification: true });
   } else {
     console.error("Failed to save local workspace data", localResult.error);
-    if (!localMirrorFailureNotified) {
+    setSaveFailedState({ preserveNotification: true });
+    if (!previousSaveFailed) {
       showNotification("Local save failed; free some disk space or connect a workspace");
-      localMirrorFailureNotified = true;
     }
   }
 
@@ -1624,24 +1626,14 @@ function scheduleNoteSave(noteId, afterSave) {
   clearTimeout(noteSaveDebounceTimers.get(noteId));
   const timer = setTimeout(() => {
     noteSaveDebounceTimers.delete(noteId);
-    const workspaceSave = Boolean(activeDbPath);
-    const saveResult = saveNotesToStorage({ noteId });
-    if (afterSave) afterSave();
-    if (workspaceSave) return;
-    saveResult.then((saved) => {
-      if (noteSaveDebounceTimers.size > 0) return;
-      if (saved) {
-        setSavedState();
-      } else {
-        setSaveFailedState();
-      }
-    });
+    saveNotesToStorage({ noteId });
+    afterSave?.();
   }, 400);
   noteSaveDebounceTimers.set(noteId, timer);
 }
 
-function setSaveFailedState() {
-  setSaveStatus("Save failed", "Scratchpad could not persist the latest changes", true);
+function setSaveFailedState(options) {
+  setSaveStatus("Save failed", "Scratchpad could not persist the latest changes", true, options);
 }
 
 // Asked only after a flush has failed, so a save that keeps failing cannot
@@ -1906,19 +1898,24 @@ function setSaveStatus(textContent, title, unsaved, { preserveNotification = fal
 }
 
 function triggerSavingState(options) {
-  setSaveStatus("Saving...", "Scratchpad is saving the latest changes", true, options);
+  if (!activeDbPath && localCollectionSaveFailed) {
+    setSaveFailedState(options);
+  } else {
+    setSaveStatus("Saving...", "Scratchpad is saving the latest changes", true, options);
+  }
 }
 
-function setSavedState() {
+function setSavedState(options = { preserveNotification: Boolean(activeDbPath) }) {
   if (isLocalRecoveryBlocked()) { setRecoveryRequiredState(); return; }
   if (activeDbPath) {
     if (workspaceSaveFailed) { setSaveFailedState(); return; }
-    const options = { preserveNotification: true };
     if (hasDirtyWorkspaceState()) { triggerSavingState(options); return; }
     const fileName = activeDbPath.split(/[/\\]/).pop();
     setSaveStatus(`Saved (${fileName})`, `Workspace: ${activeDbPath}`, false, options);
+  } else if (localCollectionSaveFailed) {
+    setSaveFailedState(options);
   } else {
-    setSaveStatus("Saved", "Saved to local webview storage", false);
+    setSaveStatus("Saved", "Saved to local webview storage", false, options);
   }
 }
 
@@ -3531,6 +3528,7 @@ function loadLocalCollection(saved = localCollection.load()) {
   folders = normalizeFolders(saved.folders);
   trash = saved.trash;
   trashNeedsSave = false;
+  localCollectionSaveFailed = false;
   refreshTrashUi();
   return saved;
 }
