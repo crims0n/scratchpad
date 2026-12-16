@@ -16,6 +16,8 @@ use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 use std::sync::Mutex;
 
+use crate::workspace::SQLITE_SIDECAR_SUFFIXES;
+
 const ITEM_REPLACEMENT_DIRECTORY: usize = 99;
 const USER_DOMAIN_MASK: usize = 1;
 
@@ -62,8 +64,6 @@ pub(crate) fn item_replacement_directory(destination: &Path) -> Result<PathBuf, 
         }
     })
 }
-
-const SQLITE_SIDECAR_SUFFIXES: [&str; 3] = ["-journal", "-wal", "-shm"];
 
 struct PresentedItem {
     database: Retained<NSURL>,

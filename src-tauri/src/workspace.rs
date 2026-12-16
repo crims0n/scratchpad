@@ -76,6 +76,9 @@ struct Grants {
 #[derive(Default)]
 pub(crate) struct Workspaces(Mutex<Grants>);
 
+// SQLite keeps these files beside a database while it is open.
+pub(crate) const SQLITE_SIDECAR_SUFFIXES: [&str; 3] = ["-journal", "-wal", "-shm"];
+
 pub(crate) fn canonical_path(path: &Path) -> Result<PathBuf, String> {
     if !path.is_absolute() {
         return Err("Choose an absolute workspace file path".into());
@@ -154,7 +157,15 @@ impl Workspaces {
     pub(crate) fn ensure_export_destination(&self, path: &Path) -> Result<(), String> {
         let destination = canonical_path(path)?;
         let grants = self.0.lock().map_err(|error| error.to_string())?;
-        if grants.protected.contains(&destination) {
+        let is_protected = grants.protected.iter().any(|database| {
+            destination == *database
+                || SQLITE_SIDECAR_SUFFIXES.iter().any(|suffix| {
+                    let mut sidecar = database.as_os_str().to_owned();
+                    sidecar.push(suffix);
+                    destination.as_os_str() == sidecar
+                })
+        });
+        if is_protected {
             Err("Choose an export file, not a workspace opened in this session".into())
         } else {
             Ok(())
@@ -432,6 +443,25 @@ mod tests {
         }
         assert!(workspaces
             .ensure_export_destination(&directory.join("notes.html"))
+            .is_ok());
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn export_cannot_overwrite_sqlite_sidecars_of_a_protected_workspace() {
+        let directory = directory();
+        let workspaces = Workspaces::default();
+        let path = workspaces
+            .authorize(&directory.join("notes.sqlite"), true)
+            .unwrap();
+        drop(workspaces.open(path.to_str().unwrap()).unwrap());
+        for suffix in SQLITE_SIDECAR_SUFFIXES {
+            // Sidecars are protected whether or not SQLite has created them yet.
+            let sidecar = directory.join(format!("notes.sqlite{suffix}"));
+            assert!(workspaces.ensure_export_destination(&sidecar).is_err());
+        }
+        assert!(workspaces
+            .ensure_export_destination(&directory.join("notes.sqlite-backup"))
             .is_ok());
         std::fs::remove_dir_all(directory).unwrap();
     }
