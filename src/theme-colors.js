@@ -123,15 +123,23 @@ export function ensureContrast(color, surfaces, target) {
   const start = quantize(color);
   if (worstContrast(start, surfaces) >= target) return start;
 
-  const towardWhite = surfaces.every(s => contrastRatio(WHITE, s) >= contrastRatio(BLACK, s));
-  const direction = towardWhite ? WHITE : BLACK;
+  // On surfaces that disagree -- some light, some dark -- head for whichever
+  // extreme does better against the worst of them, not black by default.
+  const direction = worstContrast(WHITE, surfaces) >= worstContrast(BLACK, surfaces) ? WHITE : BLACK;
 
-  let candidate = start;
+  let best = start;
+  let bestContrast = worstContrast(start, surfaces);
   for (let step = 1; step <= 255; step += 1) {
-    candidate = quantize(mix(color, direction, step / 255));
-    if (worstContrast(candidate, surfaces) >= target) return candidate;
+    const candidate = quantize(mix(color, direction, step / 255));
+    const contrast = worstContrast(candidate, surfaces);
+    if (contrast >= target) return candidate;
+    // Past the midpoint of mixed surfaces, further steps lose contrast again.
+    if (contrast > bestContrast) {
+      best = candidate;
+      bestContrast = contrast;
+    }
   }
-  return candidate;
+  return best;
 }
 
 // The tones the active note row rebinds its text to. That rebinding is
