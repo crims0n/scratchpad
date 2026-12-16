@@ -68,21 +68,37 @@ function hasExactBoundaries(text, match) {
   return !startsInsideWord && !endsInsideWord;
 }
 
+// More matches than this cannot be reviewed one by one, and each costs a
+// highlight and a result row; stop collecting and report the search as truncated.
+export const MAX_FIND_MATCHES = 10_000;
+
 export function findTextMatches(
   text,
   query,
-  { useRegex = false, matchCase = false, exactMatch = false } = {}
+  { useRegex = false, matchCase = false, exactMatch = false, maxMatches = MAX_FIND_MATCHES } = {}
 ) {
-  if (!query) return { matches: [], invalidPattern: false };
+  if (!query) return { matches: [], invalidPattern: false, truncated: false };
+  const limit = Math.max(0, maxMatches);
+  const accept = exactMatch ? match => hasExactBoundaries(text, match) : () => true;
 
   const matches = [];
+  let truncated = false;
+  const collect = match => {
+    if (!accept(match)) return true;
+    if (matches.length >= limit) {
+      truncated = true;
+      return false;
+    }
+    matches.push(match);
+    return true;
+  };
 
   if (useRegex) {
     let regex;
     try {
       regex = new RegExp(query, matchCase ? "g" : "gi");
     } catch {
-      return { matches: [], invalidPattern: true };
+      return { matches: [], invalidPattern: true, truncated: false };
     }
 
     let match;
@@ -94,11 +110,11 @@ export function findTextMatches(
         continue;
       }
 
-      matches.push({
+      if (!collect({
         start: match.index,
         end: match.index + match[0].length,
         text: match[0]
-      });
+      })) break;
     }
   } else {
     // Search the original text so match offsets stay in the same coordinate
@@ -107,20 +123,17 @@ export function findTextMatches(
     const regex = new RegExp(escapeRegularExpression(query), matchCase ? "g" : "gi");
     let match;
     while ((match = regex.exec(text)) !== null) {
-      matches.push({
+      if (!collect({
         start: match.index,
         end: match.index + match[0].length,
         text: match[0]
-      });
+      })) break;
     }
   }
 
-  const filteredMatches = exactMatch
-    ? matches.filter((match) => hasExactBoundaries(text, match))
-    : matches;
-
   return {
-    matches: addLocationContext(text, filteredMatches),
-    invalidPattern: false
+    matches: addLocationContext(text, matches),
+    invalidPattern: false,
+    truncated
   };
 }

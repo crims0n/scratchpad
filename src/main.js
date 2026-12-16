@@ -24,7 +24,7 @@ import { ACTIVE_TEXT_PROPERTIES, DERIVED_THEME_PROPERTIES, deriveThemeSurfaceCol
 import { createCssColorResolver, createOpaqueColorParser, isColorDark } from "./css-color.js";
 import { PRESET_THEMES } from "./preset-themes.js";
 import { compareNoteText, emptyNoteComparison } from "./note-compare.js";
-import { findTextMatches } from "./find.js";
+import { findTextMatches, MAX_FIND_MATCHES } from "./find.js";
 import { getCursorPosition } from "./editor-position.js";
 import { handleEditorTab } from "./editor-indent.js";
 import { handleMarkdownAutocomplete } from "./editor-autocomplete.js";
@@ -315,6 +315,13 @@ let isFindBarOpen = false;
 let isFindResultsOpen = false;
 let isFindAllNotesMode = false;
 let hasInvalidFindPattern = false;
+let findMatchesTruncated = false;
+// A user's regular expression can backtrack catastrophically, so regex
+// searches wait for a pause in typing; literal searches stay immediate.
+const REGEX_FIND_DEBOUNCE_MS = 150;
+// Result rows are real buttons; past this many the pane only gets slower.
+const MAX_FIND_RESULT_ROWS = 500;
+let findInputTimer = null;
 let contextMenuTarget = null;
 let contextMenuNoteId = null;
 let contextMenuFolderId = null;
@@ -3246,7 +3253,7 @@ function attachEventListeners() {
   });
 
   // Find & Replace Widget events
-  findInput.addEventListener("input", runFind);
+  findInput.addEventListener("input", scheduleFind);
   findInput.addEventListener("keydown", (e) => {
     if (e.key === "Enter") {
       e.preventDefault();
@@ -4000,6 +4007,9 @@ function toggleFindBar(openReplace = false) {
 
 function hideFindBar() {
   isFindBarOpen = false;
+  clearTimeout(findInputTimer);
+  findInputTimer = null;
+  findMatchesTruncated = false;
   clearTimeout(highlightRedrawTimer);
   clearTimeout(highlightSettledRedrawTimer);
   highlightRedrawTimer = null;
@@ -4056,13 +4066,35 @@ function getFindOptions() {
   };
 }
 
+// Navigation and replacement act on the pattern as typed, not on a stale
+// result still waiting for the regex debounce.
+function flushPendingFind() {
+  if (findInputTimer !== null) runFind();
+}
+
+function scheduleFind() {
+  clearTimeout(findInputTimer);
+  findInputTimer = null;
+  if (!isRegexMode) {
+    runFind();
+    return;
+  }
+  findInputTimer = setTimeout(() => {
+    findInputTimer = null;
+    if (isFindBarOpen) runFind();
+  }, REGEX_FIND_DEBOUNCE_MS);
+}
+
 function runFind({ preserveActive = false, selectActive = true } = {}) {
+  clearTimeout(findInputTimer);
+  findInputTimer = null;
   const query = findInput.value;
   const previousActiveIndex = activeMatchIndex;
   findInput.classList.remove("invalid-regex");
 
   const result = findTextMatches(primaryEditor.value, query, getFindOptions());
   findMatches = result.matches;
+  findMatchesTruncated = result.truncated;
   hasInvalidFindPattern = result.invalidPattern;
 
   if (hasInvalidFindPattern) {
@@ -4126,12 +4158,14 @@ function scrollActiveMatchIntoView(match) {
 }
 
 function findNext() {
+  flushPendingFind();
   if (findMatches.length === 0) return;
   const nextIndex = (activeMatchIndex + 1) % findMatches.length;
   selectMatch(nextIndex);
 }
 
 function findPrev() {
+  flushPendingFind();
   if (findMatches.length === 0) return;
   const prevIndex = (activeMatchIndex - 1 + findMatches.length) % findMatches.length;
   selectMatch(prevIndex);
@@ -4149,6 +4183,7 @@ function applyFindReplacement(edit) {
 }
 
 function replaceOne() {
+  flushPendingFind();
   if (findMatches.length === 0 || activeMatchIndex < 0) return;
   const match = findMatches[activeMatchIndex];
   const replaceText = replaceInput.value;
@@ -4179,6 +4214,7 @@ function replaceOne() {
 }
 
 function replaceAll() {
+  flushPendingFind();
   if (findMatches.length === 0) return;
   const query = findInput.value;
   const replaceText = replaceInput.value;
@@ -4223,7 +4259,8 @@ function updateFindCount(customText) {
   } else if (findMatches.length === 0) {
     findCount.textContent = "0 of 0";
   } else {
-    findCount.textContent = `${activeMatchIndex + 1} of ${findMatches.length}`;
+    const total = findMatchesTruncated ? `${findMatches.length}+` : String(findMatches.length);
+    findCount.textContent = `${activeMatchIndex + 1} of ${total}`;
   }
 }
 
@@ -4266,32 +4303,41 @@ function toggleFindAllNotesMode() {
 function getFindResultEntries() {
   if (!isFindAllNotesMode) {
     const activeNote = notes.find((note) => note.id === activeNoteId);
-    if (!activeNote) return [];
-    return findMatches.map((match, matchIndex) => ({ activeNote, match, matchIndex }));
+    if (!activeNote) return { entries: [], truncated: false };
+    return {
+      entries: findMatches.map((match, matchIndex) => ({ activeNote, match, matchIndex })),
+      truncated: findMatchesTruncated
+    };
   }
 
-  return notes.flatMap((note) => {
-    const result = findTextMatches(note.content || "", findInput.value, getFindOptions());
-    return result.matches.map((match, matchIndex) => ({
-      activeNote: note,
-      match,
-      matchIndex
-    }));
-  });
+  // Across all notes, stop once the overall match limit is reached. A search
+  // with nothing left to collect still reports whether a further match exists.
+  const entries = [];
+  for (const note of notes) {
+    const result = findTextMatches(note.content || "", findInput.value, {
+      ...getFindOptions(),
+      maxMatches: MAX_FIND_MATCHES - entries.length
+    });
+    result.matches.forEach((match, matchIndex) => entries.push({ activeNote: note, match, matchIndex }));
+    if (result.truncated) return { entries, truncated: true };
+  }
+  return { entries, truncated: false };
 }
 
 function renderFindResults() {
   if (!isFindResultsOpen) return;
 
-  const resultEntries = getFindResultEntries();
+  const { entries: resultEntries, truncated: matchesTruncated } = getFindResultEntries();
+  const matchTotal = `${resultEntries.length}${matchesTruncated ? "+" : ""}`;
   const matchLabel = resultEntries.length === 1 ? "match" : "matches";
+  let summary = `${matchTotal} ${matchLabel}`;
   if (isFindAllNotesMode && resultEntries.length > 0) {
     const noteCount = new Set(resultEntries.map(({ activeNote }) => activeNote.id)).size;
     const noteLabel = noteCount === 1 ? "note" : "notes";
-    findResultsSummary.textContent = `${resultEntries.length} ${matchLabel} in ${noteCount} ${noteLabel}`;
-  } else {
-    findResultsSummary.textContent = `${resultEntries.length} ${matchLabel}`;
+    summary += ` in ${noteCount} ${noteLabel}`;
   }
+  if (resultEntries.length > MAX_FIND_RESULT_ROWS) summary += `, showing the first ${MAX_FIND_RESULT_ROWS}`;
+  findResultsSummary.textContent = summary;
   findResultsList.replaceChildren();
 
   let emptyMessage = "";
@@ -4314,11 +4360,12 @@ function renderFindResults() {
   }
 
   const fragment = document.createDocumentFragment();
-  const hasActiveEntry = resultEntries.some(({ activeNote, matchIndex }) =>
+  const rows = resultEntries.slice(0, MAX_FIND_RESULT_ROWS);
+  const hasActiveEntry = rows.some(({ activeNote, matchIndex }) =>
     activeNote.id === activeNoteId && matchIndex === activeMatchIndex
   );
 
-  resultEntries.forEach(({ activeNote, match, matchIndex }, index) => {
+  rows.forEach(({ activeNote, match, matchIndex }, index) => {
     const item = document.createElement("li");
     item.className = "find-result-item";
 
@@ -4334,7 +4381,7 @@ function renderFindResults() {
     const noteContext = isFindAllNotesMode ? `${activeNote.title}, ` : "";
     button.setAttribute(
       "aria-label",
-      `Match ${index + 1} of ${resultEntries.length}, ${noteContext}line ${match.line}, column ${match.column}: ${match.snippet}`
+      `Match ${index + 1} of ${matchTotal}, ${noteContext}line ${match.line}, column ${match.column}: ${match.snippet}`
     );
 
     if (isActive) {
@@ -4460,10 +4507,12 @@ function updatePreviewHighlights() {
 
   let previewMatchIndex = 0;
   textNodes.forEach((textNode) => {
+    const remaining = MAX_FIND_MATCHES - previewMatchIndex;
+    if (remaining <= 0) return;
     const nodeMatches = findTextMatches(
       textNode.nodeValue,
       findInput.value,
-      getFindOptions()
+      { ...getFindOptions(), maxMatches: remaining }
     ).matches
       .map((match) => ({ ...match, previewIndex: previewMatchIndex++ }));
 
