@@ -51,10 +51,25 @@ test("print uses a sandboxed note-only frame with embedded formatting, not app c
   assert.equal(qa.doc.activeElement.id, "focus");
 });
 
+test("a non-blocking print keeps the note until afterprint reports the dialog closed", async () => {
+  const qa = printingDocument(() => {});
+  let settled = false;
+  const operation = printNoteDocument(qa.html, { doc: qa.doc }).then(() => { settled = true; });
+  for (let i = 0; i < 20 && !qa.frame()?.contentWindow; i++) await Promise.resolve();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(settled, false);
+  assert.equal(qa.doc.querySelectorAll("iframe").length, 1, "the dialog may still be reading the frame");
+  const printWindow = qa.frame().contentWindow;
+  printWindow.dispatchEvent(new printWindow.Event("afterprint"));
+  await operation;
+  assert.equal(qa.doc.querySelectorAll("iframe").length, 0);
+  assert.equal(qa.doc.activeElement.id, "focus");
+});
+
 test("print completion without afterprint and dialog errors both remove the temporary note", async () => {
   for (const error of [null, new Error("printer unavailable")]) {
     const qa = printingDocument(() => { if (error) throw error; });
-    const operation = printNoteDocument(qa.html, { doc: qa.doc });
+    const operation = printNoteDocument(qa.html, { doc: qa.doc, afterprintTimeoutMs: 5 });
     if (error) await assert.rejects(operation, /printer unavailable/);
     else await operation;
     assert.equal(qa.doc.querySelectorAll("iframe").length, 0);

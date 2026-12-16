@@ -44,6 +44,20 @@ export function isFolderNameAvailable(folders, name, excludedId = null) {
   ));
 }
 
+// Splits notes into the sidebar's sections in one pass, keeping each section in
+// collection order: pinned notes, each folder's notes (keyed by folder id, in
+// folder order), and top-level notes, including any whose folder is missing.
+export function groupNotesByFolder(notes, folders) {
+  const byFolder = new Map(folders.map((folder) => [folder.id, []]));
+  const pinned = [];
+  const topLevel = [];
+  for (const note of notes) {
+    if (note?.isPinned === true) pinned.push(note);
+    else (byFolder.get(note?.folderId) ?? topLevel).push(note);
+  }
+  return { pinned, byFolder, topLevel };
+}
+
 export function validFolderId(folderId, folders) {
   return folders.some((folder) => folder.id === folderId) ? folderId : null;
 }

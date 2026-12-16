@@ -54,7 +54,7 @@ test("fold controls hide source without changing saves, copying, or text undo; F
   assert.equal(editor.value, edited);
 });
 
-test("folds belong to the collection, note, and pane; Compare expands both panes", async () => {
+test("folds belong to the collection, note, and pane; Compare expands both panes until it ends", async () => {
   const app = await bootApp({ instance: 2, storage: { scratchpad_notes: notes }, handlers: {
     select_db_file: () => "/tmp/folding.sqlite", load_db_notes: () => notes
   } });
@@ -76,7 +76,8 @@ test("folds belong to the collection, note, and pane; Compare expands both panes
   assert.equal(primary.foldedRanges.length, 0);
   assert.equal(secondary.foldedRanges.length, 0);
   app.click("compare-notes-btn");
-  primary.toggleFold(1);
+  assert.deepEqual(primary.foldedRanges, [{ from: 1, to: source.length - 1 }], "ending Compare restores session folds");
+  assert.equal(secondary.foldedRanges.length, 1);
   app.click("db-connect-btn"); await app.settle(100);
   assert.equal(primary.foldedRanges.length, 0, "workspace with the same note IDs has separate state");
   primary.toggleFold(2);
@@ -124,4 +125,63 @@ test("stale cached source is discarded, editors stay read-only, and folds do not
   const next = await bootApp({ instance: 5, storage: app.dumpStorage() });
   assert.equal(getAppElement("editor").foldedRanges.length, 0);
   assert.ok(!Object.keys(next.dumpStorage()).some(key => key.includes("fold")));
+});
+
+test("compare mode keeps a note's session folds and gives them back when it ends", async () => {
+  await bootApp({ instance: 6, storage: { scratchpad_notes: notes } });
+  const editor = getAppElement("editor");
+  editor.loadDocument(source, { format: "JSON", foldKey: "kept" });
+  editor.setPresentation({ format: "JSON" });
+  editor.toggleFold(2);
+  assert.equal(editor.foldedRanges.length, 1);
+  editor.setPresentation({ format: "JSON", compare: true });
+  assert.equal(editor.foldedRanges.length, 0, "compare shows every line");
+  // Switching notes while comparing must not erase either note's saved folds.
+  editor.loadDocument("plain", { format: "TXT", foldKey: "elsewhere" });
+  editor.loadDocument(source, { format: "JSON", foldKey: "kept" });
+  assert.equal(editor.foldedRanges.length, 0);
+  editor.setPresentation({ format: "JSON" });
+  assert.equal(editor.foldedRanges.length, 1);
+  assert.equal(editor.view.state.doc.lineAt(editor.foldedRanges[0].from).number, 2);
+  // Unfolding before Compare must clear the saved session so ending Compare does not re-fold.
+  editor.toggleFold(2);
+  assert.equal(editor.foldedRanges.length, 0);
+  editor.setPresentation({ format: "JSON", compare: true });
+  editor.setPresentation({ format: "JSON" });
+  assert.equal(editor.foldedRanges.length, 0);
+});
+
+test("presentation updates without a format do not re-send the folding format", async () => {
+  await bootApp({ instance: 7, storage: { scratchpad_notes: notes } });
+  const editor = getAppElement("editor");
+  editor.loadDocument("plain", { format: "TXT" });
+  editor.setPresentation({});
+  const dispatch = editor.view.dispatch.bind(editor.view);
+  const effectCounts = [];
+  editor.view.dispatch = spec => { effectCounts.push(spec.effects?.length ?? 0); return dispatch(spec); };
+  try {
+    editor.setPresentation({});
+    editor.setPresentation({ format: "TXT" });
+  } finally {
+    editor.view.dispatch = dispatch;
+  }
+  assert.deepEqual(effectCounts, [1, 1], "only the presentation effect");
+});
+
+test("session folds are remembered for recently left notes only", async () => {
+  await bootApp({ instance: 8, storage: { scratchpad_notes: notes } });
+  const editor = getAppElement("editor");
+  const visit = key => {
+    editor.loadDocument(source, { format: "JSON", foldKey: key });
+    editor.setPresentation({ format: "JSON" });
+  };
+  for (let index = 0; index <= 20; index += 1) {
+    visit(`note-${index}`);
+    if (!editor.foldedRanges.length) editor.toggleFold(2);
+  }
+  visit("elsewhere");
+  visit("note-20");
+  assert.equal(editor.foldedRanges.length, 1, "a recent note keeps its folds");
+  visit("note-0");
+  assert.equal(editor.foldedRanges.length, 0, "the oldest session was dropped");
 });

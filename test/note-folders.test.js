@@ -79,7 +79,7 @@ test("the split-view selector also leaves folderless notes at the top level", ()
   document.getElementById("close-secondary-btn").click();
 });
 
-test("collapsed folders reopen temporarily for sidebar search", () => {
+test("collapsed folders reopen temporarily for sidebar search", async () => {
   const toggle = section("work").querySelector(".note-folder-toggle");
   assert.equal(toggle.getAttribute("aria-expanded"), "true");
   toggle.focus();
@@ -92,6 +92,7 @@ test("collapsed folders reopen temporarily for sidebar search", () => {
   const search = document.getElementById("search-input");
   search.value = "Work body";
   search.dispatchEvent(new app.dom.window.Event("input", { bubbles: true }));
+  await app.settle(200);
   assert.deepEqual(sectionNames(), ["Work"]);
   assert.equal(section("work").classList.contains("collapsed"), false);
   assert.equal(document.querySelector(".top-level-notes-divider"), null);
@@ -145,10 +146,11 @@ test("folders can be created, renamed, used for new notes, and safely deleted", 
   assert.ok(topLevelNote(createdNote.id));
 });
 
-test("creating a note clears an active sidebar search so the new note remains visible", () => {
+test("creating a note clears an active sidebar search so the new note remains visible", async () => {
   const search = document.getElementById("search-input");
   search.value = "no existing note matches this";
   search.dispatchEvent(new app.dom.window.Event("input", { bubbles: true }));
+  await app.settle(200);
   assert.equal(document.querySelectorAll(".note-item").length, 0);
 
   document.getElementById("new-note-btn").click();

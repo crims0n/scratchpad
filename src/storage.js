@@ -220,9 +220,22 @@ export function persistNotesLocally(storage, notes) {
   }
 }
 
+// An unreadable value only means the write cannot be skipped.
+function readSafely(storage, key) {
+  try {
+    return typeof storage.getItem === "function" ? storage.getItem(key) : null;
+  } catch {
+    return null;
+  }
+}
+
 export function persistFoldersLocally(storage, folders) {
   try {
-    storage.setItem(LOCAL_FOLDERS_KEY, JSON.stringify(folders));
+    // Every note autosave persists folders too; a read is far cheaper than a
+    // synchronous rewrite of the same value.
+    const serialized = JSON.stringify(folders);
+    if (readSafely(storage, LOCAL_FOLDERS_KEY) === serialized) return { ok: true, error: null };
+    storage.setItem(LOCAL_FOLDERS_KEY, serialized);
     return { ok: true, error: null };
   } catch (error) {
     return { ok: false, error };

@@ -65,6 +65,21 @@ test("ensureContrast returns its closest attempt when the target is unreachable"
   assert.ok(Array.isArray(result) && result.length === 3);
 });
 
+test("ensureContrast on mixed light and dark surfaces never ends worse than it started", () => {
+  // White wins against the worst surface here, so the walk heads toward white.
+  const surfaces = [parseColor("#1f6feb"), parseColor("#000000")];
+  const lifted = ensureContrast(parseColor("#444444"), surfaces, AA);
+  surfaces.forEach((surface) => assert.ok(contrastRatio(lifted, surface) >= AA, toHex(lifted)));
+  // Nothing clears AA on both a near-white and a dark grey: keep the best
+  // attempt rather than the last step's black (1.6:1 against #303030).
+  const split = [parseColor("#f0f0f0"), parseColor("#303030")];
+  const start = parseColor("#777777");
+  const worst = color => Math.min(...split.map(surface => contrastRatio(color, surface)));
+  const result = ensureContrast(start, split, AA);
+  assert.notEqual(toHex(result), "#000000");
+  assert.ok(worst(result) >= worst(start));
+});
+
 test("mix interpolates channel by channel", () => {
   assert.deepEqual(mix([0, 0, 0], [100, 200, 50], 0.5), [50, 100, 25]);
 });

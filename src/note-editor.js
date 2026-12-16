@@ -43,6 +43,16 @@ const comparisonGutter = gutter({
 
 export function getNoteEditor(element) { return editors.get(element); }
 
+// Session folds keep each note's source to validate them on return, so only the
+// most recently left notes are remembered.
+const MAX_FOLD_SESSIONS = 20;
+
+function rememberFoldSession(sessions, key, session) {
+  sessions.delete(key);
+  sessions.set(key, session);
+  while (sessions.size > MAX_FOLD_SESSIONS) sessions.delete(sessions.keys().next().value);
+}
+
 function getBoundedSelection(start, end, direction, length) {
   const to = Math.max(0, Math.min(length, end));
   const from = Math.max(0, Math.min(to, start));
@@ -119,13 +129,21 @@ export function createNoteEditor(element, { label, placeholder = "" } = {}) {
     get contentDOM() { return view.contentDOM; },
     get value() { return view.state.doc.toString(); },
     get documentVersion() { return documentVersion; },
+    // Line and column of an offset without materializing the document.
+    lineColumnAt(offset) {
+      const doc = view.state.doc;
+      const line = doc.lineAt(Math.max(0, Math.min(doc.length, offset)));
+      return { line: line.number, column: Math.max(0, Math.min(doc.length, offset)) - line.from + 1 };
+    },
     set value(value) { this.loadDocument(value); },
     // Loading a note/collection resets history even when its text is identical.
     // This prevents Undo from copying edits from the previously displayed note.
     loadDocument(value, { foldKey = null, format = "TXT" } = {}) {
-      if (foldSessionKey !== null) {
+      // Compare mode unfolds everything, so what it shows says nothing about the
+      // folds the note had: leave the saved session for the next normal load.
+      if (foldSessionKey !== null && !comparing) {
         const ranges = getEditorFolds(view.state);
-        if (ranges.length) foldSessions.set(foldSessionKey, { source: this.value, format: foldFormat, ranges });
+        if (ranges.length) rememberFoldSession(foldSessions, foldSessionKey, { source: this.value, format: foldFormat, ranges });
         else foldSessions.delete(foldSessionKey);
       }
       foldSessionKey = foldKey;
@@ -139,7 +157,7 @@ export function createNoteEditor(element, { label, placeholder = "" } = {}) {
         const effects = [foldingFormatEffect.of(format)];
         if (!comparing && saved?.source === this.value && saved.format === format) {
           effects.push(...saved.ranges.map(range => foldEffect.of(range)));
-        } else foldSessions.delete(foldSessionKey);
+        } else if (!comparing) foldSessions.delete(foldSessionKey);
         view.dispatch({ effects });
       } finally { silent = false; }
     },
@@ -227,12 +245,27 @@ export function createNoteEditor(element, { label, placeholder = "" } = {}) {
       const effects = [presentationEffect.of({
         marks: Decoration.set(marks, true), changedLines: new Set(options.changedLines ?? []), changeType: options.changeType
       })];
-      if (options.format !== foldFormat) {
-        foldFormat = options.format ?? "TXT";
+      // Compare the defaulted format: an omitted format is TXT, and comparing the
+      // raw undefined against "TXT" re-dispatched the effect on every update.
+      const format = options.format ?? "TXT";
+      if (format !== foldFormat) {
+        foldFormat = format;
         effects.push(foldingFormatEffect.of(foldFormat));
       }
       if (options.compare && !comparing) {
-        effects.push(...getEditorFolds(view.state).map(range => unfoldEffect.of(range)));
+        // Remember the folds compare mode is about to open, and put them back
+        // when it ends if the source has not changed in between.
+        const ranges = getEditorFolds(view.state);
+        if (foldSessionKey !== null) {
+          if (ranges.length) rememberFoldSession(foldSessions, foldSessionKey, { source: this.value, format: foldFormat, ranges });
+          else foldSessions.delete(foldSessionKey);
+        }
+        effects.push(...ranges.map(range => unfoldEffect.of(range)));
+      } else if (!options.compare && comparing && foldSessionKey !== null) {
+        const saved = foldSessions.get(foldSessionKey);
+        if (saved?.source === this.value && saved.format === foldFormat) {
+          effects.push(...saved.ranges.map(range => foldEffect.of(range)));
+        } else foldSessions.delete(foldSessionKey);
       }
       comparing = Boolean(options.compare);
       if (settings !== gutterSettings) {

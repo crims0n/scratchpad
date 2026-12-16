@@ -192,3 +192,11 @@ test("autocomplete leaves plain lines and selected text to the browser", () => {
   assert.equal(getMarkdownAutocompleteEdit("plain text", 10, 10), null);
   assert.equal(getMarkdownAutocompleteEdit("- selected", 2, 10), null);
 });
+
+test("a bracket pair glued to its text is not a task marker", () => {
+  assert.deepEqual(getMarkdownAutocompleteEdit("- [x]foo", 8, 8), {
+    value: "- [x]foo\n- ",
+    selectionStart: 11,
+    selectionEnd: 11
+  });
+});

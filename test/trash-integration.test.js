@@ -171,7 +171,8 @@ test("page exit retries a failed deletion with the ordered trash and notes write
     fail = false;
     writes.length = 0;
     app.dom.window.dispatchEvent(new Event("pagehide"));
-    assert.deepEqual(writes, ["scratchpad_trash", "scratchpad_notes", "scratchpad_trash", "scratchpad_folders"]);
+    // Folders did not change, so they are not rewritten.
+    assert.deepEqual(writes, ["scratchpad_trash", "scratchpad_notes", "scratchpad_trash"]);
     assert.ok(!app.read("scratchpad_notes").some(saved => saved.id === note.id));
     assert.deepEqual(app.read("scratchpad_trash")[0].note, note);
   } finally {

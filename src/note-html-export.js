@@ -42,7 +42,8 @@ function escapeHtml(value) {
 export function htmlExportFilename(title) {
   let name = String(title || "note").normalize("NFC")
     .replace(/[^\p{L}\p{N}_-]+/gu, "-").replace(/^-+|-+$/g, "")
-    .slice(0, 80).replace(/-+$/g, "") || "note";
+    // Cut by code point so an astral letter is never split into a lone surrogate.
+    .match(/^.{0,80}/su)[0].replace(/-+$/g, "") || "note";
   if (/^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/i.test(name)) name = `note-${name}`;
   return `${name}.html`;
 }

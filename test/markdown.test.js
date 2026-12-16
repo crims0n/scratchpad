@@ -33,7 +33,7 @@ test("sanitizer restricts links and isolates safe external links", () => {
   const safe = sanitizeMarkdownHtml('<a href="https://example.com">good</a>');
 
   assert.equal(unsafe, "<a>bad</a>");
-  assert.match(safe, /href="https:\/\/example\.com"/);
+  assert.match(safe, /href="https:\/\/example\.com\/"/);
   assert.match(safe, /target="_blank"/);
   assert.match(safe, /rel="noopener noreferrer"/);
 });
@@ -75,11 +75,11 @@ test("rendered Markdown passes through the sanitizer", () => {
 test("preview links route external schemes to the browser", () => {
   assert.deepEqual(resolveLinkAction("https://example.com"), {
     kind: "external",
-    url: "https://example.com"
+    url: "https://example.com/"
   });
   assert.deepEqual(resolveLinkAction("http://example.com"), {
     kind: "external",
-    url: "http://example.com"
+    url: "http://example.com/"
   });
   assert.deepEqual(resolveLinkAction("mailto:someone@example.com"), {
     kind: "external",
@@ -115,4 +115,45 @@ test("URL policy rejects obfuscated active schemes", () => {
   assert.equal(isSafeMarkdownUrl("java\nscript:alert(1)"), false);
   assert.equal(isSafeMarkdownUrl("https://example.com"), true);
   assert.equal(isSafeMarkdownUrl("https://example.com/image.png", true), false);
+});
+
+test("unwrapping a disallowed element with a huge child list does not overflow the stack", () => {
+  const html = sanitizeMarkdownHtml(`<span>${"a<br>".repeat(150_000)}</span>`);
+  assert.equal(html, "a<br>".repeat(150_000));
+});
+
+test("table alignment is normalized to the lowercase values export CSS matches", () => {
+  const html = sanitizeMarkdownHtml('<table><tr><th align="CENTER">a</th><td align="Right">b</td><td align="justify">c</td></tr></table>');
+  assert.match(html, /<th align="center">a<\/th>/);
+  assert.match(html, /<td align="right">b<\/td>/);
+  assert.match(html, /<td>c<\/td>/);
+});
+
+test("URL policy rejects control characters instead of stripping them", () => {
+  for (const url of ["mailto:a@example.com\nbcc:b@example.com", "https://exa\tmple.com", "https://example.com/\0",
+    "https://example.com/\r\nx", "https://example.com/\u007f"]) {
+    assert.equal(isSafeMarkdownUrl(url), false, JSON.stringify(url));
+    assert.deepEqual(resolveLinkAction(url), { kind: "ignore" }, JSON.stringify(url));
+  }
+  assert.equal(isSafeMarkdownUrl("data:image/png;base64,AAAA\nBBBB", true), false);
+});
+
+test("URL policy validates the same value it returns", () => {
+  // A space inside the scheme used to be stripped for the check, while the raw
+  // value resolved as a relative path.
+  for (const url of ["http ://../../etc/passwd", "https :example.com", "mailto :a@example.com", "//example.com", "example.com"]) {
+    assert.equal(isSafeMarkdownUrl(url), false, url);
+    assert.deepEqual(resolveLinkAction(url), { kind: "ignore" }, url);
+  }
+  assert.equal(isSafeMarkdownUrl("data :image/png;base64,../local.png", true), false);
+  assert.equal(isSafeMarkdownUrl("data:image/png;base64,iVBORw0KGgo=", true), true);
+  assert.equal(isSafeMarkdownUrl(" DATA:IMAGE/PNG;BASE64,iVBORw0KGgo= ", true), true);
+  assert.deepEqual(resolveLinkAction("  HTTPS://Example.com/a b  "), { kind: "external", url: "https://example.com/a%20b" });
+});
+
+test("sanitized links and images carry the validated value", () => {
+  const html = sanitizeMarkdownHtml('<a href=" HTTPS://Example.com/a b ">x</a><a href="http ://../x">y</a><img src=" data:image/png;base64,iVBORw0KGgo= " alt="">');
+  assert.match(html, /<a href="https:\/\/example\.com\/a%20b" target="_blank"/);
+  assert.match(html, /<a>y<\/a>/);
+  assert.match(html, /<img src="data:image\/png;base64,iVBORw0KGgo="/);
 });

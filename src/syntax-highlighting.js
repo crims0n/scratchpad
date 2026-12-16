@@ -156,8 +156,13 @@ function buildMarkdownClasses(text) {
     paintMatches(line, offset, /!?\[[^\]\n]*\]\([^\n)]*\)/g, "syntax-link", classes);
     paintMatches(line, offset, /!?\[[^\]\n]+\]\[[^\]\n]*\]/g, "syntax-link", classes);
     paintMatches(line, offset, /<https?:\/\/[^>\n]+>/g, "syntax-link", classes);
-    paintMatches(line, offset, /(?:\*\*|__|~~)(?=\S).+?\S(?:\*\*|__|~~)/g, "syntax-emphasis", classes);
-    paintMatches(line, offset, /(?:\*|_)(?=\S)[^\n]*?\S(?:\*|_)/g, "syntax-emphasis", classes);
+    // Each delimiter closes only itself, content may be a single character,
+    // and underscores never open or close inside a word (snake_case_names).
+    paintMatches(line, offset, /\*\*(?=[^\s*])(?:[^\n]*?\S)?\*\*/g, "syntax-emphasis", classes);
+    paintMatches(line, offset, /~~(?=[^\s~])(?:[^\n]*?\S)?~~/g, "syntax-emphasis", classes);
+    paintMatches(line, offset, /(?<![\p{L}\p{N}_])__(?=[^\s_])(?:[^\n]*?\S)?__(?![\p{L}\p{N}_])/gu, "syntax-emphasis", classes);
+    paintMatches(line, offset, /\*(?=[^\s*])(?:[^\n]*?\S)?\*/g, "syntax-emphasis", classes);
+    paintMatches(line, offset, /(?<![\p{L}\p{N}_])_(?=[^\s_])(?:[^\n]*?\S)?_(?![\p{L}\p{N}_])/gu, "syntax-emphasis", classes);
 
     offset += lineWithBreak.length;
   }
@@ -191,10 +196,15 @@ function buildCsvClasses(text) {
   return classes;
 }
 
+// Tokenizing runs synchronously on every edit and allocates one slot per
+// character, so very large notes are shown without syntax colours.
+export const MAX_HIGHLIGHT_CHARACTERS = 200_000;
+
 function buildFormatClasses(text, format, highlighter) {
+  if (text.length > MAX_HIGHLIGHT_CHARACTERS) return [];
   if (format === "MD") return buildMarkdownClasses(text);
   if (format === "CSV") return buildCsvClasses(text);
-  const language = FORMAT_LANGUAGES[format];
+  const language = typeof format === "string" && Object.hasOwn(FORMAT_LANGUAGES, format) ? FORMAT_LANGUAGES[format] : null;
   if (!language || !withSplLanguage(highlighter)?.getLanguage?.(language)) return [];
 
   try {

@@ -71,3 +71,9 @@ test("the editor context menu inserts a table through the normal input path", as
   }));
   assert.equal(insertGroup.style.display, "none", "Insert only appears for Markdown editors");
 });
+
+test("template names never resolve through Object.prototype", () => {
+  for (const name of ["toString", "constructor", "__proto__", "hasOwnProperty", undefined, null, 42]) {
+    assert.equal(getMarkdownTemplateEdit("text", 0, 0, name), null, String(name));
+  }
+});

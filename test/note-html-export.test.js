@@ -88,6 +88,10 @@ test("empty notes stay empty, highlighting follows the setting, and missing pars
 test("filenames preserve Unicode but reject paths, Windows reserved names and empty stems", () => {
   assert.equal(htmlExportFilename("Résumé 日本語 / notes"), "Résumé-日本語-notes.html");
   assert.equal(htmlExportFilename("../../folder\\name:<file>?"), "folder-name-file.html");
+  // 79 ASCII letters then an astral letter: an 80-unit cut would keep only its high surrogate.
+  const astral = htmlExportFilename(`${"a".repeat(79)}𝒜𝒜`);
+  assert.equal(astral, `${"a".repeat(79)}𝒜.html`);
+  assert.equal(astral.isWellFormed(), true);
   assert.equal(htmlExportFilename("CON"), "note-CON.html");
   assert.equal(htmlExportFilename("..."), "note.html");
   assert.ok(htmlExportFilename("x".repeat(200)).length <= 85);

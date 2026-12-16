@@ -122,3 +122,10 @@ test("pasting tab-indented code or ragged rows leaves the text unchanged", () =>
   assert.equal(getMarkdownPasteEdit("", 0, 0, "  \tfoo\n\tbar"), null);
   assert.equal(getMarkdownPasteEdit("", 0, 0, "Name\tScore\nAda"), null);
 });
+
+test("quotes after an astral letter or digit are not auto-paired", () => {
+  for (const before of ["𝒜", "𝟙"]) {
+    assert.deepEqual(getSmartKeyEdit(before, 2, 2, "'"), null, before);
+  }
+  assert.equal(getSmartKeyEdit("😀", 2, 2, "'").value, "😀''");
+});

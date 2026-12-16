@@ -24,7 +24,7 @@ import { ACTIVE_TEXT_PROPERTIES, DERIVED_THEME_PROPERTIES, deriveThemeSurfaceCol
 import { createCssColorResolver, createOpaqueColorParser, isColorDark } from "./css-color.js";
 import { PRESET_THEMES } from "./preset-themes.js";
 import { compareNoteText, emptyNoteComparison } from "./note-compare.js";
-import { findTextMatches } from "./find.js";
+import { findTextMatches, MAX_FIND_MATCHES } from "./find.js";
 import { getCursorPosition } from "./editor-position.js";
 import { handleEditorTab } from "./editor-indent.js";
 import { handleMarkdownAutocomplete } from "./editor-autocomplete.js";
@@ -46,6 +46,7 @@ import {
 } from "./note-order.js";
 import {
   UNFILED_SECTION_ID,
+  groupNotesByFolder,
   isFolderNameAvailable,
   isReservedFolderName,
   moveFolder,
@@ -315,6 +316,13 @@ let isFindBarOpen = false;
 let isFindResultsOpen = false;
 let isFindAllNotesMode = false;
 let hasInvalidFindPattern = false;
+let findMatchesTruncated = false;
+// A user's regular expression can backtrack catastrophically, so regex
+// searches wait for a pause in typing; literal searches stay immediate.
+const REGEX_FIND_DEBOUNCE_MS = 150;
+// Result rows are real buttons; past this many the pane only gets slower.
+const MAX_FIND_RESULT_ROWS = 500;
+let findInputTimer = null;
 let contextMenuTarget = null;
 let contextMenuNoteId = null;
 let contextMenuFolderId = null;
@@ -333,6 +341,34 @@ let highlightSettledRedrawTimer = null;
 let highlightResizeObserver = null;
 let nativeWindowResizeUnlisten = null;
 let nativeAboutUnlisten = null;
+// Sidebar search scans every note's title and content, so it waits for a
+// pause in typing; clearing the search applies at once.
+const SIDEBAR_SEARCH_DEBOUNCE_MS = 150;
+let sidebarSearchTimer = null;
+let pageExited = false;
+const pageExitReleases = new Set();
+
+// Native listeners live in the backend until they are unlistened, and an
+// observer keeps its targets until disconnected. Release them when the page
+// goes away; one registered after that (its await outlived the page) is
+// released at once.
+function releaseOnPageExit(release) {
+  if (typeof release !== "function") return release;
+  if (pageExited) {
+    try { release(); } catch (error) { console.error("Failed to release a listener", error); }
+    return null;
+  }
+  pageExitReleases.add(release);
+  return release;
+}
+
+function releasePageListeners() {
+  pageExited = true;
+  for (const release of pageExitReleases) {
+    try { release(); } catch (error) { console.error("Failed to release a listener", error); }
+  }
+  pageExitReleases.clear();
+}
 let dbSaveQueue = Promise.resolve();
 const dirtyWorkspaceNotes = new Map();
 let workspaceEditGeneration = 0;
@@ -709,15 +745,13 @@ async function init() {
   applyPlatformShortcutLabels();
   setSaveStatus("Loading notes…", "Scratchpad is loading the initial collection", false);
   refreshEditorAvailability();
+  window.addEventListener("pagehide", releasePageListeners, { once: true });
   attachEventListeners();
   const updateChecker = createUpdateUi({
     document, invoke, storage: webStorage,
     closeAbout: closeAboutModal
   });
-  window.addEventListener("pagehide", () => {
-    updateChecker.dispose();
-    nativeAboutUnlisten?.();
-  }, { once: true });
+  releaseOnPageExit(() => updateChecker.dispose());
   await registerNativeAboutHandler();
   await registerCloseHandler();
   await registerWindowResizeHandler();
@@ -803,7 +837,7 @@ async function init() {
   }
 
   // A close or quit requested during startup keeps the UI locked while pending.
-  if (activeCollectionTransition) await activeCollectionTransition.done;
+  while (activeCollectionTransition) await activeCollectionTransition.done;
   isCollectionReady = true;
 
   // 5. Create a default note for an uninitialized local collection.
@@ -1060,6 +1094,20 @@ function createNoteListItem(note) {
       let dropTarget = null;
       let dropPosition = "bottom";
       let isOverSplitDropZone = false;
+      let sidebarRight = 0;
+      let highlighted = null;
+
+      // Only the element currently marked as a drop target carries a marker
+      // class, so moving it never sweeps every row in the sidebar.
+      function setDropHighlight(element, ...classNames) {
+        if (highlighted && highlighted !== element) {
+          highlighted.classList.remove("drag-over-top", "drag-over-bottom", "drag-over-folder");
+        }
+        highlighted = element;
+        if (!element) return;
+        element.classList.remove("drag-over-top", "drag-over-bottom", "drag-over-folder");
+        element.classList.add(...classNames);
+      }
 
       function onPointerMove(moveEvent) {
         const dx = moveEvent.clientX - startX;
@@ -1080,21 +1128,38 @@ function createNoteListItem(note) {
           dragAvatar.style.opacity = "0.9";
           dragAvatar.style.left = `${moveEvent.clientX - 20}px`;
           dragAvatar.style.top = `${moveEvent.clientY - 20}px`;
+          // The sidebar does not resize during a drag; measure it once.
+          sidebarRight = sidebar.getBoundingClientRect().right;
           document.body.appendChild(dragAvatar);
         }
 
         if (hasDragged && dragAvatar) {
+          // Read layout before writing anything, so each move costs at most one
+          // layout. The avatar ignores pointer events, so it never hides the
+          // element under the cursor from elementFromPoint.
+          const isPastSidebar = moveEvent.clientX > (sidebarRight + 10);
+          const elemBelow = isPastSidebar ? null : document.elementFromPoint(moveEvent.clientX, moveEvent.clientY);
+          const targetItem = elemBelow ? elemBelow.closest(".note-item:not(.drag-avatar)") : null;
+          const targetFolder = elemBelow ? elemBelow.closest(".note-folder-header[data-accept-notes='true']") : null;
+          const targetNote = targetItem
+            ? notes.find(candidate => candidate.id === targetItem.getAttribute("data-id"))
+            : null;
+          const isSameSection = targetNote && (
+            noteSectionId(targetNote, folders) === noteSectionId(note, folders)
+          );
+          const canDropOnItem = Boolean(
+            targetItem &&
+            targetItem !== item &&
+            (isSameSection || !isNotePinned(targetNote))
+          );
+          const targetRect = canDropOnItem ? targetItem.getBoundingClientRect() : null;
+
           dragAvatar.style.left = `${moveEvent.clientX - 20}px`;
           dragAvatar.style.top = `${moveEvent.clientY - 20}px`;
 
-          const sidebarRect = sidebar.getBoundingClientRect();
-          const isPastSidebar = moveEvent.clientX > (sidebarRect.right + 10);
-
           if (isPastSidebar) {
             // Dragging over the editor workspace!
-            document.querySelectorAll(".note-item").forEach(el => {
-              el.classList.remove("drag-over-top", "drag-over-bottom");
-            });
+            setDropHighlight(null);
             dropTarget = null;
             isOverSplitDropZone = true;
             splitDropOverlay.style.display = "flex";
@@ -1103,44 +1168,17 @@ function createNoteListItem(note) {
             isOverSplitDropZone = false;
             splitDropOverlay.style.display = "none";
 
-            // Hit test underneath the cursor
-            dragAvatar.style.display = "none";
-            const elemBelow = document.elementFromPoint(moveEvent.clientX, moveEvent.clientY);
-            dragAvatar.style.display = "flex";
-
-            const targetItem = elemBelow ? elemBelow.closest(".note-item:not(.drag-avatar)") : null;
-            const targetFolder = elemBelow ? elemBelow.closest(".note-folder-header[data-accept-notes='true']") : null;
-
-            document.querySelectorAll(".note-item").forEach(el => {
-              el.classList.remove("drag-over-top", "drag-over-bottom");
-            });
-            document.querySelectorAll(".note-folder-header").forEach(el => {
-              el.classList.remove("drag-over-folder");
-            });
-
-            const targetNote = targetItem
-              ? notes.find(candidate => candidate.id === targetItem.getAttribute("data-id"))
-              : null;
-
-            const isSameSection = targetNote && (
-              noteSectionId(targetNote, folders) === noteSectionId(note, folders)
-            );
-            if (
-              targetItem &&
-              targetItem !== item &&
-              (isSameSection || !isNotePinned(targetNote))
-            ) {
+            if (canDropOnItem) {
               dropTarget = targetItem;
-              const rect = targetItem.getBoundingClientRect();
-              const isTop = (moveEvent.clientY - rect.top) < (rect.height / 2);
+              const isTop = (moveEvent.clientY - targetRect.top) < (targetRect.height / 2);
               dropPosition = isTop ? "top" : "bottom";
-              targetItem.classList.toggle("drag-over-top", isTop);
-              targetItem.classList.toggle("drag-over-bottom", !isTop);
+              setDropHighlight(targetItem, isTop ? "drag-over-top" : "drag-over-bottom");
             } else if (targetFolder) {
               dropTarget = targetFolder;
               dropPosition = "folder";
-              targetFolder.classList.add("drag-over-folder");
+              setDropHighlight(targetFolder, "drag-over-folder");
             } else {
+              setDropHighlight(null);
               dropTarget = null;
             }
           }
@@ -1424,15 +1462,18 @@ function attachFolderDrag(header, folder) {
         document.body.appendChild(avatar);
       }
       if (!hasDragged || !avatar) return;
+      // Hit-test before moving the avatar (which ignores pointer events), and
+      // move the marker class only when the target changes.
+      const below = document.elementFromPoint(moveEvent.clientX, moveEvent.clientY);
       avatar.style.left = `${moveEvent.clientX - 18}px`;
       avatar.style.top = `${moveEvent.clientY - 14}px`;
-      avatar.style.display = "none";
-      const below = document.elementFromPoint(moveEvent.clientX, moveEvent.clientY);
-      avatar.style.display = "flex";
       const candidate = below?.closest(".note-folder-header[data-user-folder='true']");
-      document.querySelectorAll(".note-folder-header").forEach((element) => element.classList.remove("drag-over-folder"));
-      targetHeader = candidate && candidate !== header ? candidate : null;
-      targetHeader?.classList.add("drag-over-folder");
+      const nextTarget = candidate && candidate !== header ? candidate : null;
+      if (nextTarget !== targetHeader) {
+        targetHeader?.classList.remove("drag-over-folder");
+        nextTarget?.classList.add("drag-over-folder");
+        targetHeader = nextTarget;
+      }
     }
 
     function cleanupPointerDrag() {
@@ -1519,13 +1560,17 @@ function renderNoteSection({ id, name, sectionNotes, folder = null, acceptNotes 
 }
 
 function renderNoteList(filter = "") {
+  // Any render uses the search text as it is now, so a pending debounced one
+  // has nothing left to do.
+  clearTimeout(sidebarSearchTimer);
+  sidebarSearchTimer = null;
   noteList.innerHTML = "";
   const query = filter.trim().toLocaleLowerCase();
   const filteredNotes = notes.filter((note) => (
     !query || note.title.toLocaleLowerCase().includes(query) || note.content.toLocaleLowerCase().includes(query)
   ));
 
-  const pinnedNotes = filteredNotes.filter(isNotePinned);
+  const { pinned: pinnedNotes, byFolder, topLevel: topLevelNotes } = groupNotesByFolder(filteredNotes, folders);
   pinnedNotes.forEach((note) => noteList.appendChild(createNoteListItem(note)));
   if (pinnedNotes.length > 0) {
     const divider = document.createElement("li");
@@ -1543,17 +1588,12 @@ function renderNoteList(filter = "") {
       renderedFolderCount += 1;
       return;
     }
-    const sectionNotes = filteredNotes.filter((note) => (
-      !isNotePinned(note) && validFolderId(note.folderId, folders) === folder.id
-    ));
+    const sectionNotes = byFolder.get(folder.id);
     if (query && sectionNotes.length === 0) return;
     renderNoteSection({ id: folder.id, name: folder.name, sectionNotes, folder, acceptNotes: true }, Boolean(query));
     renderedFolderCount += 1;
   });
 
-  const topLevelNotes = filteredNotes.filter((note) => (
-    !isNotePinned(note) && validFolderId(note.folderId, folders) === null
-  ));
   if (renderedFolderCount > 0 && topLevelNotes.length > 0) {
     const divider = document.createElement("li");
     divider.className = "top-level-notes-divider";
@@ -1698,7 +1738,7 @@ async function registerCloseHandler() {
 
   try {
     const appWindow = getCurrentWindow();
-    await appWindow.onCloseRequested(async (event) => {
+    const unlistenClose = await appWindow.onCloseRequested(async (event) => {
       if (isClosing) return;
 
       event.preventDefault();
@@ -1731,6 +1771,7 @@ async function registerCloseHandler() {
         showNotification("Could not close Scratchpad");
       }
     });
+    releaseOnPageExit(unlistenClose);
     // AppKit waits for this request's explicit reply; it must not destroy the
     // window or veto a system logout/restart before persistence has finished.
     const listen = window.__TAURI__?.event?.listen;
@@ -1822,9 +1863,9 @@ async function registerWindowResizeHandler() {
     const appWindow = getCurrentWindow();
     if (typeof appWindow.onResized !== "function") return;
 
-    nativeWindowResizeUnlisten = await appWindow.onResized(() => {
+    nativeWindowResizeUnlisten = releaseOnPageExit(await appWindow.onResized(() => {
       scheduleFindHighlightRedraw(80);
-    });
+    }));
   } catch (error) {
     console.error("Failed to register the native highlight resize handler", error);
   }
@@ -1835,7 +1876,7 @@ async function registerNativeAboutHandler() {
   if (typeof listen !== "function") return;
 
   try {
-    nativeAboutUnlisten = await listen("scratchpad-open-about", openAboutModal);
+    nativeAboutUnlisten = releaseOnPageExit(await listen("scratchpad-open-about", openAboutModal));
   } catch (error) {
     console.error("Failed to register the native About menu handler", error);
   }
@@ -2286,6 +2327,7 @@ async function ensureMcpWriteListener() {
       console.error("Could not deliver MCP write result; client can retry its requestId", error);
     }
   });
+  releaseOnPageExit(mcpWriteListener);
 }
 
 async function toggleMcpAccess() {
@@ -2824,6 +2866,8 @@ function exportAsMarkdownFile() {
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
+      // The download reads the URL after click() returns; release it shortly after.
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
       showNotification(`Exported as ${fileName}`);
     }
   }
@@ -2955,6 +2999,8 @@ function attachEventListeners() {
     });
     highlightResizeObserver.observe(editorWrapper);
     highlightResizeObserver.observe(previewWrapper);
+    const observer = highlightResizeObserver;
+    releaseOnPageExit(() => observer.disconnect());
   }
 
   // Sidebar toggle
@@ -2976,7 +3022,16 @@ function attachEventListeners() {
 
   // Search filter
   searchInput.addEventListener("input", (e) => {
-    renderNoteList(e.target.value);
+    clearTimeout(sidebarSearchTimer);
+    sidebarSearchTimer = null;
+    if (!e.target.value.trim()) {
+      renderNoteList(e.target.value);
+      return;
+    }
+    sidebarSearchTimer = setTimeout(() => {
+      sidebarSearchTimer = null;
+      renderNoteList(searchInput.value);
+    }, SIDEBAR_SEARCH_DEBOUNCE_MS);
   });
 
   // Layout mode controls
@@ -3255,7 +3310,7 @@ function attachEventListeners() {
   });
 
   // Find & Replace Widget events
-  findInput.addEventListener("input", runFind);
+  findInput.addEventListener("input", scheduleFind);
   findInput.addEventListener("keydown", (e) => {
     if (e.key === "Enter") {
       e.preventDefault();
@@ -3490,7 +3545,8 @@ function handlePreviewLinkClick(event) {
 }
 
 function escapeHTML(str) {
-  return str.replace(/[&<>'"]/g, 
+  // Error messages and other untyped values may be missing or non-strings.
+  return String(str ?? "").replace(/[&<>'"]/g, 
     tag => ({
       '&': '&amp;',
       '<': '&lt;',
@@ -4008,6 +4064,9 @@ function toggleFindBar(openReplace = false) {
 
 function hideFindBar() {
   isFindBarOpen = false;
+  clearTimeout(findInputTimer);
+  findInputTimer = null;
+  findMatchesTruncated = false;
   clearTimeout(highlightRedrawTimer);
   clearTimeout(highlightSettledRedrawTimer);
   highlightRedrawTimer = null;
@@ -4064,13 +4123,35 @@ function getFindOptions() {
   };
 }
 
+// Navigation and replacement act on the pattern as typed, not on a stale
+// result still waiting for the regex debounce.
+function flushPendingFind() {
+  if (findInputTimer !== null) runFind();
+}
+
+function scheduleFind() {
+  clearTimeout(findInputTimer);
+  findInputTimer = null;
+  if (!isRegexMode) {
+    runFind();
+    return;
+  }
+  findInputTimer = setTimeout(() => {
+    findInputTimer = null;
+    if (isFindBarOpen) runFind();
+  }, REGEX_FIND_DEBOUNCE_MS);
+}
+
 function runFind({ preserveActive = false, selectActive = true } = {}) {
+  clearTimeout(findInputTimer);
+  findInputTimer = null;
   const query = findInput.value;
   const previousActiveIndex = activeMatchIndex;
   findInput.classList.remove("invalid-regex");
 
   const result = findTextMatches(primaryEditor.value, query, getFindOptions());
   findMatches = result.matches;
+  findMatchesTruncated = result.truncated;
   hasInvalidFindPattern = result.invalidPattern;
 
   if (hasInvalidFindPattern) {
@@ -4134,12 +4215,14 @@ function scrollActiveMatchIntoView(match) {
 }
 
 function findNext() {
+  flushPendingFind();
   if (findMatches.length === 0) return;
   const nextIndex = (activeMatchIndex + 1) % findMatches.length;
   selectMatch(nextIndex);
 }
 
 function findPrev() {
+  flushPendingFind();
   if (findMatches.length === 0) return;
   const prevIndex = (activeMatchIndex - 1 + findMatches.length) % findMatches.length;
   selectMatch(prevIndex);
@@ -4157,6 +4240,7 @@ function applyFindReplacement(edit) {
 }
 
 function replaceOne() {
+  flushPendingFind();
   if (findMatches.length === 0 || activeMatchIndex < 0) return;
   const match = findMatches[activeMatchIndex];
   const replaceText = replaceInput.value;
@@ -4187,6 +4271,7 @@ function replaceOne() {
 }
 
 function replaceAll() {
+  flushPendingFind();
   if (findMatches.length === 0) return;
   const query = findInput.value;
   const replaceText = replaceInput.value;
@@ -4231,7 +4316,8 @@ function updateFindCount(customText) {
   } else if (findMatches.length === 0) {
     findCount.textContent = "0 of 0";
   } else {
-    findCount.textContent = `${activeMatchIndex + 1} of ${findMatches.length}`;
+    const total = findMatchesTruncated ? `${findMatches.length}+` : String(findMatches.length);
+    findCount.textContent = `${activeMatchIndex + 1} of ${total}`;
   }
 }
 
@@ -4274,32 +4360,41 @@ function toggleFindAllNotesMode() {
 function getFindResultEntries() {
   if (!isFindAllNotesMode) {
     const activeNote = notes.find((note) => note.id === activeNoteId);
-    if (!activeNote) return [];
-    return findMatches.map((match, matchIndex) => ({ activeNote, match, matchIndex }));
+    if (!activeNote) return { entries: [], truncated: false };
+    return {
+      entries: findMatches.map((match, matchIndex) => ({ activeNote, match, matchIndex })),
+      truncated: findMatchesTruncated
+    };
   }
 
-  return notes.flatMap((note) => {
-    const result = findTextMatches(note.content || "", findInput.value, getFindOptions());
-    return result.matches.map((match, matchIndex) => ({
-      activeNote: note,
-      match,
-      matchIndex
-    }));
-  });
+  // Across all notes, stop once the overall match limit is reached. A search
+  // with nothing left to collect still reports whether a further match exists.
+  const entries = [];
+  for (const note of notes) {
+    const result = findTextMatches(note.content || "", findInput.value, {
+      ...getFindOptions(),
+      maxMatches: MAX_FIND_MATCHES - entries.length
+    });
+    result.matches.forEach((match, matchIndex) => entries.push({ activeNote: note, match, matchIndex }));
+    if (result.truncated) return { entries, truncated: true };
+  }
+  return { entries, truncated: false };
 }
 
 function renderFindResults() {
   if (!isFindResultsOpen) return;
 
-  const resultEntries = getFindResultEntries();
+  const { entries: resultEntries, truncated: matchesTruncated } = getFindResultEntries();
+  const matchTotal = `${resultEntries.length}${matchesTruncated ? "+" : ""}`;
   const matchLabel = resultEntries.length === 1 ? "match" : "matches";
+  let summary = `${matchTotal} ${matchLabel}`;
   if (isFindAllNotesMode && resultEntries.length > 0) {
     const noteCount = new Set(resultEntries.map(({ activeNote }) => activeNote.id)).size;
     const noteLabel = noteCount === 1 ? "note" : "notes";
-    findResultsSummary.textContent = `${resultEntries.length} ${matchLabel} in ${noteCount} ${noteLabel}`;
-  } else {
-    findResultsSummary.textContent = `${resultEntries.length} ${matchLabel}`;
+    summary += ` in ${noteCount} ${noteLabel}`;
   }
+  if (resultEntries.length > MAX_FIND_RESULT_ROWS) summary += `, showing the first ${MAX_FIND_RESULT_ROWS}`;
+  findResultsSummary.textContent = summary;
   findResultsList.replaceChildren();
 
   let emptyMessage = "";
@@ -4322,11 +4417,12 @@ function renderFindResults() {
   }
 
   const fragment = document.createDocumentFragment();
-  const hasActiveEntry = resultEntries.some(({ activeNote, matchIndex }) =>
+  const rows = resultEntries.slice(0, MAX_FIND_RESULT_ROWS);
+  const hasActiveEntry = rows.some(({ activeNote, matchIndex }) =>
     activeNote.id === activeNoteId && matchIndex === activeMatchIndex
   );
 
-  resultEntries.forEach(({ activeNote, match, matchIndex }, index) => {
+  rows.forEach(({ activeNote, match, matchIndex }, index) => {
     const item = document.createElement("li");
     item.className = "find-result-item";
 
@@ -4342,7 +4438,7 @@ function renderFindResults() {
     const noteContext = isFindAllNotesMode ? `${activeNote.title}, ` : "";
     button.setAttribute(
       "aria-label",
-      `Match ${index + 1} of ${resultEntries.length}, ${noteContext}line ${match.line}, column ${match.column}: ${match.snippet}`
+      `Match ${index + 1} of ${matchTotal}, ${noteContext}line ${match.line}, column ${match.column}: ${match.snippet}`
     );
 
     if (isActive) {
@@ -4468,10 +4564,12 @@ function updatePreviewHighlights() {
 
   let previewMatchIndex = 0;
   textNodes.forEach((textNode) => {
+    const remaining = MAX_FIND_MATCHES - previewMatchIndex;
+    if (remaining <= 0) return;
     const nodeMatches = findTextMatches(
       textNode.nodeValue,
       findInput.value,
-      getFindOptions()
+      { ...getFindOptions(), maxMatches: remaining }
     ).matches
       .map((match) => ({ ...match, previewIndex: previewMatchIndex++ }));
 
@@ -5055,14 +5153,10 @@ function populateSecondaryNoteSelect() {
     groupNotes.forEach((note) => appendOption(note, group));
     secondaryNoteSelect.appendChild(group);
   };
-  notes.filter(isNotePinned).forEach((note) => appendOption(note));
-  folders.forEach((folder) => appendGroup(
-    folder.name,
-    notes.filter((note) => !isNotePinned(note) && validFolderId(note.folderId, folders) === folder.id)
-  ));
-  notes.filter((note) => (
-    !isNotePinned(note) && validFolderId(note.folderId, folders) === null
-  )).forEach((note) => appendOption(note));
+  const { pinned, byFolder, topLevel } = groupNotesByFolder(notes, folders);
+  pinned.forEach((note) => appendOption(note));
+  folders.forEach((folder) => appendGroup(folder.name, byFolder.get(folder.id)));
+  topLevel.forEach((note) => appendOption(note));
 }
 
 function syncSecondaryNoteUi(reload = false) {
@@ -5164,10 +5258,27 @@ function setActivePane(pane) {
   }
 }
 
-function updateWordCharCountForText(el) {
+function countWords(text) {
+  let count = 0;
+  for (const _ of text.matchAll(/\S+/g)) count += 1;
+  return count;
+}
+
+// Selection changes (every click, arrow key and keyup) refresh the status bar,
+// so a document's totals are reused until its content changes.
+const documentStatsCache = new WeakMap();
+function getDocumentStats(el) {
+  const version = el.documentVersion;
+  const cached = documentStatsCache.get(el);
+  if (version !== undefined && cached?.version === version) return cached;
   const text = el.value || "";
-  const totalWords = text.trim() ? text.trim().split(/\s+/).filter(Boolean).length : 0;
-  const totalChars = text.length;
+  const stats = { version, words: countWords(text), characters: text.length };
+  documentStatsCache.set(el, stats);
+  return stats;
+}
+
+function updateWordCharCountForText(el) {
+  const { words: totalWords, characters: totalChars } = getDocumentStats(el);
   
   wordCharCount.textContent = `${totalWords} word${totalWords !== 1 ? 's' : ''} • ${totalChars} character${totalChars !== 1 ? 's' : ''}`;
   updateCursorPositionForText(el);
@@ -5177,8 +5288,10 @@ function updateWordCharCountForText(el) {
   const end = el.selectionEnd;
   
   if (start !== end && start !== undefined && end !== undefined) {
-    const selectedText = text.substring(start, end);
-    const selectedWords = selectedText.trim() ? selectedText.trim().split(/\s+/).filter(Boolean).length : 0;
+    const selectedText = el.view
+      ? el.view.state.sliceDoc(start, end)
+      : (el.value || "").substring(start, end);
+    const selectedWords = countWords(selectedText);
     const selectedChars = selectedText.length;
     
     selectionCount.textContent = `${selectedWords} word${selectedWords !== 1 ? 's' : ''} • ${selectedChars} character${selectedChars !== 1 ? 's' : ''} selected`;
@@ -5189,12 +5302,14 @@ function updateWordCharCountForText(el) {
 }
 
 function updateCursorPositionForText(el) {
-  const position = getCursorPosition(
-    el.value || "",
-    el.selectionStart ?? 0,
-    el.selectionEnd ?? el.selectionStart ?? 0,
-    el.selectionDirection || "none"
-  );
+  const start = el.selectionStart ?? 0;
+  const end = el.selectionEnd ?? start;
+  const direction = el.selectionDirection || "none";
+  // The editor finds the line in its document tree; a plain textarea falls back
+  // to scanning its text.
+  const position = typeof el.lineColumnAt === "function"
+    ? el.lineColumnAt(start !== end && direction === "backward" ? start : end)
+    : getCursorPosition(el.value || "", start, end, direction);
 
   cursorPosition.textContent = `Ln ${position.line}, Col ${position.column}`;
   cursorPosition.title = `Line ${position.line}, column ${position.column}`;
@@ -5405,7 +5520,8 @@ function loadSavedThemes() {
   } catch (e) {}
 
   const storedThemeId = prefs.get("scratchpad_active_theme");
-  const savedThemeId = LEGACY_THEME_IDS[storedThemeId] || storedThemeId;
+  const savedThemeId = typeof storedThemeId === "string" && Object.hasOwn(LEGACY_THEME_IDS, storedThemeId)
+    ? LEGACY_THEME_IDS[storedThemeId] : storedThemeId;
   const themeExists = [...PRESET_THEMES, ...customThemes]
     .some((theme) => theme.id === savedThemeId);
 
@@ -5803,7 +5919,8 @@ function exportThemeData(data, name) {
   a.href = url;
   a.download = `${name.toLowerCase().replace(/\s+/g, "-")}-theme.json`;
   a.click();
-  URL.revokeObjectURL(url);
+  // Revoking in the same task can cancel the download before it reads the URL.
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 // Boot up!
