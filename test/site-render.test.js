@@ -7,7 +7,7 @@ import { JSDOM } from "jsdom";
 
 const html = await readFile(new URL("../site/index.html", import.meta.url), "utf8");
 const manifest = JSON.parse(
-  await readFile(new URL("../site/release.json", import.meta.url), "utf8")
+  await readFile(new URL("./fixtures/site-release.json", import.meta.url), "utf8")
 );
 let renderId = 0;
 

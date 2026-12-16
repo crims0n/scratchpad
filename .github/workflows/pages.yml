@@ -5,8 +5,8 @@ on:
     branches: [main]
     paths:
       - ".github/workflows/pages.yml"
-      - "images/logo.png"
-      - "images/preview.png"
+      - "images/logo-128.png"
+      - "images/preview.jpg"
       - "scripts/generate-release-manifest.mjs"
       - "scripts/verify-pages-release.mjs"
       - "scripts/release-verification.mjs"
@@ -64,7 +64,8 @@ jobs:
         run: |
           mkdir -p .pages-staging/assets
           cp -R site/. .pages-staging/
-          cp images/logo.png images/preview.png .pages-staging/assets/
+          cp images/logo-128.png .pages-staging/assets/logo.png
+          cp images/preview.jpg .pages-staging/assets/
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$RUNNER_TEMP/releases.json"
           node scripts/generate-release-manifest.mjs --input "$RUNNER_TEMP/releases.json" --output .pages-staging/release.json --repository "$GITHUB_REPOSITORY"
           touch .pages-staging/.nojekyll
