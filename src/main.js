@@ -5,6 +5,7 @@ import {
   LOCAL_NOTES_BACKUP_KEY,
   createLocalCollectionStorage,
   createPreferences,
+  parseLocalNotes,
   persistFoldersLocally,
   persistNotesLocally,
   readStoredNotes,
@@ -3793,27 +3794,28 @@ function loadCollapsedFolders() {
 // the current storage layout.
 function adoptLegacyStashedNotes() {
   if (localCollection.blocked()) return false;
-  let stashed = null;
+  let stashed;
   try {
-    stashed = readStoredNotes(webStorage.getItem(LOCAL_NOTES_BACKUP_KEY));
+    stashed = parseLocalNotes(webStorage.getItem(LOCAL_NOTES_BACKUP_KEY));
   } catch (error) {
     console.error("Failed to read previously set-aside notes", error);
     return false;
   }
-  if (!stashed) return false;
+  if (stashed.length === 0) return false;
 
   const byId = new Map(stashed.map(note => [note.id, note]));
   notes.forEach(note => {
     const held = byId.get(note.id);
     if (!held || (note.updatedAt || 0) >= (held.updatedAt || 0)) byId.set(note.id, note);
   });
-  notes = normalizePinnedNoteOrder([...byId.values()]);
+  const mergedNotes = normalizePinnedNoteOrder(normalizeNoteFolderAssignments([...byId.values()], folders));
 
-  const merged = persistNotesLocally(collectionStorage, notes);
+  const merged = persistNotesLocally(collectionStorage, mergedNotes);
   if (!merged.ok) {
     console.error("Failed to fold previously set-aside notes back in", merged.error);
     return false;
   }
+  notes = mergedNotes;
 
   try {
     webStorage.removeItem(LOCAL_NOTES_BACKUP_KEY);
