@@ -33,6 +33,9 @@ function mapPositionThroughEdits(position, edits) {
   for (const edit of edits) {
     const editEnd = edit.position + edit.removeLength;
     if (position < edit.position) continue;
+    // A caret at the start of replaced text (a renumbered list marker) stays in
+    // front of the replacement, as it would in front of an unchanged marker.
+    if (position === edit.position && edit.removeLength > 0) continue;
 
     if (position <= editEnd) {
       mapped += edit.position + edit.insertText.length - position;
@@ -169,6 +172,8 @@ export function getIndentEdit(value, selectionStart, selectionEnd, outdent = fal
 
 export function handleEditorTab(event, textarea = event.currentTarget) {
   if (event.key !== "Tab" || event.metaKey || event.ctrlKey || event.altKey) return;
+  // Tab during IME composition belongs to the input method.
+  if (event.isComposing) return;
 
   const edit = getIndentEdit(
     textarea.value,
@@ -179,7 +184,7 @@ export function handleEditorTab(event, textarea = event.currentTarget) {
 
   event.preventDefault();
   if (edit.value === textarea.value) {
-    textarea.setSelectionRange(edit.selectionStart, edit.selectionEnd);
+    textarea.setSelectionRange(edit.selectionStart, edit.selectionEnd, textarea.selectionDirection);
   } else {
     applyEditorEdit(textarea, edit);
   }

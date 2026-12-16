@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { JSDOM } from "jsdom";
 
-import { applyEditorEdit } from "../src/editor-edit.js";
+import { applyEditorEdit, getChangedRange } from "../src/editor-edit.js";
 
 test("editor changes use one native insertText transaction when available", () => {
   const dom = new JSDOM("<textarea>one</textarea>");
@@ -52,4 +52,11 @@ test("editor changes dispatch one input event when native insertion is unavailab
   assert.equal(textarea.value, "after");
   assert.equal(textarea.selectionStart, 5);
   assert.equal(inputEvents, 1);
+});
+
+test("changed ranges never split a surrogate pair", () => {
+  // Same high surrogate, different low: the prefix would stop mid-character.
+  assert.deepEqual(getChangedRange("a😀b", "a😃b"), { start: 1, previousEnd: 3, replacement: "😃" });
+  // Different high surrogate, same low: the suffix would stop mid-character.
+  assert.deepEqual(getChangedRange("😀", "🨀"), { start: 0, previousEnd: 2, replacement: "🨀" });
 });

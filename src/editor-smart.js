@@ -66,7 +66,10 @@ function getPairEdit(value, selectionStart, selectionEnd, key) {
 
   const closing = PAIRS[key];
   if (!closing || inInlineCode) return null;
-  if ((key === "\"" || key === "'") && /[\p{L}\p{N}]/u.test(value[selectionStart - 1] || "")) {
+  // The whole code point before the caret: one UTF-16 unit is only half of an
+  // astral letter or digit such as "𝒜".
+  const before = [...value.slice(Math.max(0, selectionStart - 2), selectionStart)].pop() || "";
+  if ((key === "\"" || key === "'") && /[\p{L}\p{N}]/u.test(before)) {
     return null;
   }
 

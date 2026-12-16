@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { getIndentEdit } from "../src/editor-indent.js";
+import { getIndentEdit, handleEditorTab } from "../src/editor-indent.js";
 
 test("Tab inserts indentation at the cursor", () => {
   assert.deepEqual(getIndentEdit("alphaomega", 5, 5), {
@@ -63,4 +63,24 @@ test("Shift+Tab removes tabs or up to four leading spaces", () => {
     selectionStart: 0,
     selectionEnd: 8
   });
+});
+
+test("indenting a renumbered item at column 0 keeps the caret where it was relative to the marker", () => {
+  assert.deepEqual(getIndentEdit("10. item", 0, 0), { value: "\t1. item", selectionStart: 1, selectionEnd: 1 });
+  assert.deepEqual(getIndentEdit("10. item", 4, 4), { value: "\t1. item", selectionStart: 4, selectionEnd: 4 });
+  // Indented markers already behaved this way; the column-0 case now matches.
+  assert.deepEqual(getIndentEdit("  10. item", 2, 2), { value: "\t  1. item", selectionStart: 3, selectionEnd: 3 });
+});
+
+test("Tab leaves IME composition alone and keeps a backward selection on no-op outdents", () => {
+  const calls = [];
+  const textarea = {
+    value: "plain", selectionStart: 1, selectionEnd: 4, selectionDirection: "backward",
+    setSelectionRange: (...args) => calls.push(args)
+  };
+  const event = (extra) => ({ key: "Tab", shiftKey: true, preventDefault: () => calls.push("prevented"), ...extra });
+  handleEditorTab(event({ isComposing: true }), textarea);
+  assert.deepEqual(calls, []);
+  handleEditorTab(event({}), textarea);
+  assert.deepEqual(calls, ["prevented", [1, 4, "backward"]]);
 });
