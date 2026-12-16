@@ -22,43 +22,50 @@ const MARKDOWN_ALLOWED_ATTRIBUTES = {
   th: new Set(["align"])
 };
 
-export function isSafeMarkdownUrl(value, isImage = false) {
-  const compact = value.trim().replace(/[\u0000-\u0020\u007f]+/g, "").toLowerCase();
-  if (!compact) return false;
+// ASCII control characters (including tab, CR, LF and NUL) are never part of
+// a link Scratchpad will render or hand to the operating system. Browsers
+// silently drop some of them, so accepting them would let the checked value
+// differ from the one that is used.
+const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
+const IMAGE_DATA_URL = /^data:image\/(png|gif|jpe?g|webp);base64,/i;
+const EXTERNAL_PROTOCOLS = new Set(["http:", "https:", "mailto:"]);
 
-  if (isImage) {
-    return /^data:image\/(png|gif|jpe?g|webp);base64,/.test(compact);
+// Returns the exact string to use for a safe link or image source, or null.
+// Validation and use share one value: links are parsed as absolute URLs and
+// returned as parsed.href, so a value such as "http ://x" cannot pass as http
+// and then resolve as a relative path.
+export function normalizeMarkdownUrl(value, isImage = false) {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed || CONTROL_CHARACTERS.test(trimmed)) return null;
+
+  if (isImage) return IMAGE_DATA_URL.test(trimmed) ? trimmed : null;
+  if (trimmed.startsWith("#")) return trimmed;
+
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
   }
+  return EXTERNAL_PROTOCOLS.has(parsed.protocol) ? parsed.href : null;
+}
 
-  return compact.startsWith("#") ||
-    compact.startsWith("https://") ||
-    compact.startsWith("http://") ||
-    compact.startsWith("mailto:");
+export function isSafeMarkdownUrl(value, isImage = false) {
+  return normalizeMarkdownUrl(value, isImage) !== null;
 }
 
 // Decides what clicking a link in the rendered preview should do. Kept apart
 // from the DOM so the policy that hands URLs to the operating system can be
 // tested on its own.
 export function resolveLinkAction(href) {
-  if (typeof href !== "string") return { kind: "ignore" };
-
-  const value = href.trim();
-  if (!value) return { kind: "ignore" };
-
+  const url = normalizeMarkdownUrl(href);
   // In-document anchors are inert: no heading ids are generated and the
   // sanitizer strips id attributes, so there is nothing to jump to. They are
   // still called out here so they are never mistaken for something to hand to
   // the operating system.
-  if (value.startsWith("#")) return { kind: "ignore" };
-
-  // Compare on the same stripped form the URL policy uses, so a scheme split
-  // by control characters cannot slip past this check.
-  const compact = value.replace(/[\u0000-\u0020\u007f]+/g, "");
-  if (/^(https?|mailto):/i.test(compact) && isSafeMarkdownUrl(value)) {
-    return { kind: "external", url: value };
-  }
-
-  return { kind: "ignore" };
+  if (url === null || url.startsWith("#")) return { kind: "ignore" };
+  return { kind: "external", url };
 }
 
 export function sanitizeMarkdownHtml(html) {
@@ -90,21 +97,23 @@ export function sanitizeMarkdownHtml(html) {
     });
 
     if (tag === "a") {
-      const href = element.getAttribute("href");
-      if (!href || !isSafeMarkdownUrl(href)) {
+      const href = normalizeMarkdownUrl(element.getAttribute("href"));
+      if (href === null) {
         element.removeAttribute("href");
       } else {
+        element.setAttribute("href", href);
         element.setAttribute("target", "_blank");
         element.setAttribute("rel", "noopener noreferrer");
       }
     }
 
     if (tag === "img") {
-      const src = element.getAttribute("src");
-      if (!src || !isSafeMarkdownUrl(src, true)) {
+      const src = normalizeMarkdownUrl(element.getAttribute("src"), true);
+      if (src === null) {
         element.remove();
         return;
       }
+      element.setAttribute("src", src);
       element.setAttribute("loading", "lazy");
       element.setAttribute("referrerpolicy", "no-referrer");
     }
