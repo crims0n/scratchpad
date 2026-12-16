@@ -6,6 +6,7 @@ import test from "node:test";
 import {
   PINNED_SECTION_ID,
   UNFILED_SECTION_ID,
+  groupNotesByFolder,
   isFolderNameAvailable,
   isReservedFolderName,
   moveFolder,
@@ -62,4 +63,20 @@ test("folders reorder independently and deletion safely unfiles their notes", ()
   assert.equal(result.notes[0].folderId, "one");
   assert.equal(result.notes[1].folderId, null);
   assert.equal(result.notes[1].isPinned, true);
+});
+
+test("notes are grouped into sidebar sections in one pass, keeping collection order", () => {
+  const folders = [{ id: "b", name: "B" }, { id: "a", name: "A" }];
+  const notes = [
+    { id: "1", folderId: "a" }, { id: "2", isPinned: true, folderId: "a" }, { id: "3" },
+    { id: "4", folderId: "b" }, { id: "5", folderId: "gone" }, { id: "6", folderId: "a" }
+  ];
+  const { pinned, byFolder, topLevel } = groupNotesByFolder(notes, folders);
+  const ids = list => list.map(note => note.id);
+  assert.deepEqual(ids(pinned), ["2"]);
+  assert.deepEqual([...byFolder.keys()], ["b", "a"]);
+  assert.deepEqual(ids(byFolder.get("a")), ["1", "6"]);
+  assert.deepEqual(ids(byFolder.get("b")), ["4"]);
+  assert.deepEqual(ids(topLevel), ["3", "5"], "a missing folder counts as top level");
+  assert.deepEqual(groupNotesByFolder([], []), { pinned: [], byFolder: new Map(), topLevel: [] });
 });

@@ -46,6 +46,7 @@ import {
 } from "./note-order.js";
 import {
   UNFILED_SECTION_ID,
+  groupNotesByFolder,
   isFolderNameAvailable,
   isReservedFolderName,
   moveFolder,
@@ -1059,6 +1060,20 @@ function createNoteListItem(note) {
       let dropTarget = null;
       let dropPosition = "bottom";
       let isOverSplitDropZone = false;
+      let sidebarRight = 0;
+      let highlighted = null;
+
+      // Only the element currently marked as a drop target carries a marker
+      // class, so moving it never sweeps every row in the sidebar.
+      function setDropHighlight(element, ...classNames) {
+        if (highlighted && highlighted !== element) {
+          highlighted.classList.remove("drag-over-top", "drag-over-bottom", "drag-over-folder");
+        }
+        highlighted = element;
+        if (!element) return;
+        element.classList.remove("drag-over-top", "drag-over-bottom", "drag-over-folder");
+        element.classList.add(...classNames);
+      }
 
       function onPointerMove(moveEvent) {
         const dx = moveEvent.clientX - startX;
@@ -1079,21 +1094,23 @@ function createNoteListItem(note) {
           dragAvatar.style.opacity = "0.9";
           dragAvatar.style.left = `${moveEvent.clientX - 20}px`;
           dragAvatar.style.top = `${moveEvent.clientY - 20}px`;
+          // The sidebar does not resize during a drag; measure it once.
+          sidebarRight = sidebar.getBoundingClientRect().right;
           document.body.appendChild(dragAvatar);
         }
 
         if (hasDragged && dragAvatar) {
+          // Read layout before writing anything, so each move costs at most one
+          // layout. The avatar ignores pointer events, so it never hides the
+          // element under the cursor from elementFromPoint.
+          const isPastSidebar = moveEvent.clientX > (sidebarRight + 10);
+          const elemBelow = isPastSidebar ? null : document.elementFromPoint(moveEvent.clientX, moveEvent.clientY);
           dragAvatar.style.left = `${moveEvent.clientX - 20}px`;
           dragAvatar.style.top = `${moveEvent.clientY - 20}px`;
 
-          const sidebarRect = sidebar.getBoundingClientRect();
-          const isPastSidebar = moveEvent.clientX > (sidebarRect.right + 10);
-
           if (isPastSidebar) {
             // Dragging over the editor workspace!
-            document.querySelectorAll(".note-item").forEach(el => {
-              el.classList.remove("drag-over-top", "drag-over-bottom");
-            });
+            setDropHighlight(null);
             dropTarget = null;
             isOverSplitDropZone = true;
             splitDropOverlay.style.display = "flex";
@@ -1102,20 +1119,8 @@ function createNoteListItem(note) {
             isOverSplitDropZone = false;
             splitDropOverlay.style.display = "none";
 
-            // Hit test underneath the cursor
-            dragAvatar.style.display = "none";
-            const elemBelow = document.elementFromPoint(moveEvent.clientX, moveEvent.clientY);
-            dragAvatar.style.display = "flex";
-
             const targetItem = elemBelow ? elemBelow.closest(".note-item:not(.drag-avatar)") : null;
             const targetFolder = elemBelow ? elemBelow.closest(".note-folder-header[data-accept-notes='true']") : null;
-
-            document.querySelectorAll(".note-item").forEach(el => {
-              el.classList.remove("drag-over-top", "drag-over-bottom");
-            });
-            document.querySelectorAll(".note-folder-header").forEach(el => {
-              el.classList.remove("drag-over-folder");
-            });
 
             const targetNote = targetItem
               ? notes.find(candidate => candidate.id === targetItem.getAttribute("data-id"))
@@ -1133,13 +1138,13 @@ function createNoteListItem(note) {
               const rect = targetItem.getBoundingClientRect();
               const isTop = (moveEvent.clientY - rect.top) < (rect.height / 2);
               dropPosition = isTop ? "top" : "bottom";
-              targetItem.classList.toggle("drag-over-top", isTop);
-              targetItem.classList.toggle("drag-over-bottom", !isTop);
+              setDropHighlight(targetItem, isTop ? "drag-over-top" : "drag-over-bottom");
             } else if (targetFolder) {
               dropTarget = targetFolder;
               dropPosition = "folder";
-              targetFolder.classList.add("drag-over-folder");
+              setDropHighlight(targetFolder, "drag-over-folder");
             } else {
+              setDropHighlight(null);
               dropTarget = null;
             }
           }
@@ -1423,15 +1428,18 @@ function attachFolderDrag(header, folder) {
         document.body.appendChild(avatar);
       }
       if (!hasDragged || !avatar) return;
+      // Hit-test before moving the avatar (which ignores pointer events), and
+      // move the marker class only when the target changes.
+      const below = document.elementFromPoint(moveEvent.clientX, moveEvent.clientY);
       avatar.style.left = `${moveEvent.clientX - 18}px`;
       avatar.style.top = `${moveEvent.clientY - 14}px`;
-      avatar.style.display = "none";
-      const below = document.elementFromPoint(moveEvent.clientX, moveEvent.clientY);
-      avatar.style.display = "flex";
       const candidate = below?.closest(".note-folder-header[data-user-folder='true']");
-      document.querySelectorAll(".note-folder-header").forEach((element) => element.classList.remove("drag-over-folder"));
-      targetHeader = candidate && candidate !== header ? candidate : null;
-      targetHeader?.classList.add("drag-over-folder");
+      const nextTarget = candidate && candidate !== header ? candidate : null;
+      if (nextTarget !== targetHeader) {
+        targetHeader?.classList.remove("drag-over-folder");
+        nextTarget?.classList.add("drag-over-folder");
+        targetHeader = nextTarget;
+      }
     }
 
     function cleanupPointerDrag() {
@@ -1524,7 +1532,7 @@ function renderNoteList(filter = "") {
     !query || note.title.toLocaleLowerCase().includes(query) || note.content.toLocaleLowerCase().includes(query)
   ));
 
-  const pinnedNotes = filteredNotes.filter(isNotePinned);
+  const { pinned: pinnedNotes, byFolder, topLevel: topLevelNotes } = groupNotesByFolder(filteredNotes, folders);
   pinnedNotes.forEach((note) => noteList.appendChild(createNoteListItem(note)));
   if (pinnedNotes.length > 0) {
     const divider = document.createElement("li");
@@ -1542,17 +1550,12 @@ function renderNoteList(filter = "") {
       renderedFolderCount += 1;
       return;
     }
-    const sectionNotes = filteredNotes.filter((note) => (
-      !isNotePinned(note) && validFolderId(note.folderId, folders) === folder.id
-    ));
+    const sectionNotes = byFolder.get(folder.id);
     if (query && sectionNotes.length === 0) return;
     renderNoteSection({ id: folder.id, name: folder.name, sectionNotes, folder, acceptNotes: true }, Boolean(query));
     renderedFolderCount += 1;
   });
 
-  const topLevelNotes = filteredNotes.filter((note) => (
-    !isNotePinned(note) && validFolderId(note.folderId, folders) === null
-  ));
   if (renderedFolderCount > 0 && topLevelNotes.length > 0) {
     const divider = document.createElement("li");
     divider.className = "top-level-notes-divider";
@@ -5096,14 +5099,10 @@ function populateSecondaryNoteSelect() {
     groupNotes.forEach((note) => appendOption(note, group));
     secondaryNoteSelect.appendChild(group);
   };
-  notes.filter(isNotePinned).forEach((note) => appendOption(note));
-  folders.forEach((folder) => appendGroup(
-    folder.name,
-    notes.filter((note) => !isNotePinned(note) && validFolderId(note.folderId, folders) === folder.id)
-  ));
-  notes.filter((note) => (
-    !isNotePinned(note) && validFolderId(note.folderId, folders) === null
-  )).forEach((note) => appendOption(note));
+  const { pinned, byFolder, topLevel } = groupNotesByFolder(notes, folders);
+  pinned.forEach((note) => appendOption(note));
+  folders.forEach((folder) => appendGroup(folder.name, byFolder.get(folder.id)));
+  topLevel.forEach((note) => appendOption(note));
 }
 
 function syncSecondaryNoteUi(reload = false) {
@@ -5205,10 +5204,27 @@ function setActivePane(pane) {
   }
 }
 
+function countWords(text) {
+  let count = 0;
+  for (const _ of text.matchAll(/\S+/g)) count += 1;
+  return count;
+}
+
+// Selection changes (every click, arrow key and keyup) refresh the status bar,
+// so a document's totals are reused until its content changes.
+const documentStatsCache = new WeakMap();
+function getDocumentStats(el, text) {
+  const version = el.documentVersion;
+  const cached = documentStatsCache.get(el);
+  if (version !== undefined && cached?.version === version) return cached;
+  const stats = { version, words: countWords(text), characters: text.length };
+  documentStatsCache.set(el, stats);
+  return stats;
+}
+
 function updateWordCharCountForText(el) {
   const text = el.value || "";
-  const totalWords = text.trim() ? text.trim().split(/\s+/).filter(Boolean).length : 0;
-  const totalChars = text.length;
+  const { words: totalWords, characters: totalChars } = getDocumentStats(el, text);
   
   wordCharCount.textContent = `${totalWords} word${totalWords !== 1 ? 's' : ''} • ${totalChars} character${totalChars !== 1 ? 's' : ''}`;
   updateCursorPositionForText(el);
@@ -5219,7 +5235,7 @@ function updateWordCharCountForText(el) {
   
   if (start !== end && start !== undefined && end !== undefined) {
     const selectedText = text.substring(start, end);
-    const selectedWords = selectedText.trim() ? selectedText.trim().split(/\s+/).filter(Boolean).length : 0;
+    const selectedWords = countWords(selectedText);
     const selectedChars = selectedText.length;
     
     selectionCount.textContent = `${selectedWords} word${selectedWords !== 1 ? 's' : ''} • ${selectedChars} character${selectedChars !== 1 ? 's' : ''} selected`;
@@ -5230,12 +5246,14 @@ function updateWordCharCountForText(el) {
 }
 
 function updateCursorPositionForText(el) {
-  const position = getCursorPosition(
-    el.value || "",
-    el.selectionStart ?? 0,
-    el.selectionEnd ?? el.selectionStart ?? 0,
-    el.selectionDirection || "none"
-  );
+  const start = el.selectionStart ?? 0;
+  const end = el.selectionEnd ?? start;
+  const direction = el.selectionDirection || "none";
+  // The editor finds the line in its document tree; a plain textarea falls back
+  // to scanning its text.
+  const position = typeof el.lineColumnAt === "function"
+    ? el.lineColumnAt(start !== end && direction === "backward" ? start : end)
+    : getCursorPosition(el.value || "", start, end, direction);
 
   cursorPosition.textContent = `Ln ${position.line}, Col ${position.column}`;
   cursorPosition.title = `Line ${position.line}, column ${position.column}`;
