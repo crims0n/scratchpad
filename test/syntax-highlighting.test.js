@@ -217,3 +217,17 @@ test("formats never resolve a highlight language through Object.prototype", () =
     assert.equal(tokens('{"a": 1}', { format }).some(range => range.className?.startsWith("syntax-")), false, format);
   }
 });
+
+test("Markdown emphasis pairs matching delimiters, allows one-character content, and ignores intraword underscores", () => {
+  const emphasis = text => colored(text, tokens(text, { format: "MD" }), "syntax-emphasis");
+  assert.deepEqual(emphasis("x **a** y"), ["**a**"]);
+  assert.deepEqual(emphasis("__a__ and ~~b~~"), ["__a__", "~~b~~"]);
+  assert.deepEqual(emphasis("**foo__ bar"), []);
+  assert.deepEqual(emphasis("snake_case_identifiers and x__y__z"), []);
+  assert.deepEqual(emphasis("_em_ and a*b*c"), ["_em_", "*b*"]);
+  assert.deepEqual(emphasis("** alone ** and ****"), []);
+  // Unclosed or mismatched backtick runs never open a span in the middle of a run.
+  const code = text => colored(text, tokens(text, { format: "MD" }), "syntax-code");
+  assert.deepEqual(code("```a`` `c`"), ["`c`"]);
+  assert.deepEqual(code("``a` b"), []);
+});
