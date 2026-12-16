@@ -19,6 +19,18 @@ export function getChangedRange(previousValue, nextValue) {
     nextEnd -= 1;
   }
 
+  // Never split a surrogate pair: when the common prefix or suffix ends between
+  // the two halves, widen the change to cover the whole code point.
+  const isHigh = (text, index) => /[\uD800-\uDBFF]/.test(text[index] || "");
+  if (start > 0 && (isHigh(previousValue, start - 1) || isHigh(nextValue, start - 1))) start -= 1;
+  if (
+    (previousEnd < previousValue.length && isHigh(previousValue, previousEnd - 1)) ||
+    (nextEnd < nextValue.length && isHigh(nextValue, nextEnd - 1))
+  ) {
+    previousEnd += 1;
+    nextEnd += 1;
+  }
+
   return {
     start,
     previousEnd,
