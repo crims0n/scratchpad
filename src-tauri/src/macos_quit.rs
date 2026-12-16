@@ -205,7 +205,7 @@ pub(crate) fn complete<R: tauri::Runtime>(
     true
 }
 
-pub(crate) fn main_window_destroyed(app: &tauri::AppHandle) -> bool {
+pub(crate) fn main_window_destroyed<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
     let Some(state) = app.try_state::<Arc<QuitState>>() else {
         return false;
     };
@@ -213,9 +213,9 @@ pub(crate) fn main_window_destroyed(app: &tauri::AppHandle) -> bool {
         return false;
     };
     // A normal window close may have already finished saving when AppKit asks
-    // to terminate. Resume that system request instead of exiting around it.
-    complete(app, &id, true);
-    true
+    // to terminate. Resume it if we can claim the reply. An already queued
+    // cancellation leaves the window-destroy handler responsible for exiting.
+    complete(app, &id, true)
 }
 
 fn timeout(app: &tauri::AppHandle, state: &QuitState, id: &str) {
@@ -326,6 +326,20 @@ mod tests {
         assert!(!state.finish(&first));
         assert!(state.pending(&second));
         assert!(state.finish(&second));
+    }
+
+    #[test]
+    fn window_destroyed_after_quit_cancellation_allows_exit() {
+        let app = tauri::test::mock_app();
+        let state = Arc::new(QuitState::default());
+        app.manage(state.clone());
+        let id = state.begin(true).1.unwrap();
+
+        // Simulate complete(app, id, false) after claiming the reply but
+        // before the callback on the main queue delivers it to AppKit.
+        assert!(state.claim(&id));
+
+        assert!(!main_window_destroyed(app.handle()));
     }
 
     #[test]
