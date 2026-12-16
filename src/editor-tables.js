@@ -20,12 +20,18 @@ function parseTableRow(line) {
   for (let index = firstContent; index <= lastContent; index += 1) {
     if (line[index] === "|" && !isEscaped(line, index)) pipes.push(index);
   }
+  // A row ending in an escaped pipe has no closing pipe: the escaped pipe is
+  // content of the last cell, which then ends at the end of the line.
+  if (pipes[pipes.length - 1] !== lastContent) pipes.push(lastContent + 1);
   if (pipes.length < 3) return null;
 
   return {
     cells: pipes.slice(0, -1).map((pipe, index) => ({
       start: pipe + 1,
-      end: pipes[index + 1]
+      end: pipes[index + 1],
+      // The caret goes after one padding space when the cell has one, so a
+      // compact cell like "|a|" keeps it in front of its text.
+      cursor: pipe + 1 + (line[pipe + 1] === " " && pipe + 1 < pipes[index + 1] ? 1 : 0)
     })),
     indentation: line.slice(0, firstContent)
   };
@@ -88,7 +94,7 @@ function makeRow(indentation, cellCount, separator = false) {
 }
 
 function getCellCursor(lineStart, cell) {
-  return lineStart + cell.start + 1;
+  return lineStart + cell.cursor;
 }
 
 function isEmptyRow(line, row) {

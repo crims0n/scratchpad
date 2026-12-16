@@ -75,3 +75,10 @@ test("non-Markdown previews preserve literal characters and skip automatic title
       content.split("\n").slice(1).join("\n") || "No additional content...");
   }
 });
+
+test("an automatic title that cleans to nothing never hides the first line", () => {
+  for (const title of ["", "#", "**"]) {
+    assert.equal(getNotePreview({ title, content: "First line\nSecond line", isTitleLocked: false }),
+      "First line\nSecond line", JSON.stringify(title));
+  }
+});

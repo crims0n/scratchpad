@@ -73,3 +73,22 @@ test("Tab from the final table cell creates a row", () => {
     selectionEnd: value.length + 3
   });
 });
+
+test("Tab in a compact table puts the caret in front of the next cell's text", () => {
+  const value = "|a|b|\n|---|---|\n|c|d|";
+  assert.deepEqual(getTableTabEdit(value, 1, 1), { value, selectionStart: 3, selectionEnd: 3 });
+  const lastRow = value.lastIndexOf("\n") + 1;
+  assert.deepEqual(getTableTabEdit(value, 3, 3), { value, selectionStart: lastRow + 1, selectionEnd: lastRow + 1 });
+  assert.deepEqual(getTableTabEdit(value, lastRow + 1, lastRow + 1, true), { value, selectionStart: 3, selectionEnd: 3 });
+});
+
+test("an escaped pipe at the end of a row stays part of the last cell", () => {
+  const value = "| A | B |\n| --- | --- |\n| 1 | 2 \\|";
+  const lastRow = value.lastIndexOf("\n") + 1;
+  // Tab from the first cell reaches the second cell instead of leaving the table.
+  assert.deepEqual(getTableTabEdit(value, lastRow + 2, lastRow + 2), {
+    value,
+    selectionStart: lastRow + 6,
+    selectionEnd: lastRow + 6
+  });
+});
