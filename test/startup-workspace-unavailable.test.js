@@ -37,3 +37,12 @@ test("the workspace is not left active after the failure", () => {
 test("nothing is written to the unavailable workspace", () => {
   assert.equal(app.invocations.some(({ command }) => command === "save_workspace_db"), false);
 });
+
+test("local edits can be saved after the workspace load fails", () => {
+  assert.equal(app.dom.window.document.getElementById("app").inert, false);
+  app.click("new-note-btn");
+  const saved = app.read("scratchpad_notes");
+  assert.equal(saved.length, 2);
+  assert.ok(saved.some(note => note.id === LOCAL_NOTES[0].id));
+  assert.equal(app.invocations.some(({ command }) => command === "save_workspace_db"), false);
+});
