@@ -40,11 +40,11 @@ pub fn ensure_export_destination(
 ) -> Result<(), String> {
     workspaces.ensure_export_destination(path)?;
     let source = directory.join(JOURNAL);
+    // Resolve the checkpoint through its parent so aliases still match before
+    // the checkpoint file exists.
+    let destination = crate::workspace::canonical_path(path)?;
     if path == source
-        || fs::canonicalize(path)
-            .ok()
-            .zip(fs::canonicalize(&source).ok())
-            .is_some_and(|(destination, original)| destination == original)
+        || crate::workspace::canonical_path(&source).is_ok_and(|source| source == destination)
     {
         return Err(
             "Choose a backup file, not the open workspace or an active restore checkpoint".into(),
@@ -264,6 +264,22 @@ mod tests {
                 "isPinned": false, "isTitleLocked": true, "folderId": null }], "folders": [], "trash": [] } }).to_string();
         let path = preserve(&dir, &content).unwrap();
         assert_eq!(fs::read_to_string(path).unwrap(), content);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn export_cannot_overwrite_a_missing_restore_checkpoint_through_an_alias() {
+        let dir = directory();
+        fs::create_dir_all(&dir).unwrap();
+        let alias = dir.with_extension("alias");
+        std::os::unix::fs::symlink(&dir, &alias).unwrap();
+        let workspaces = crate::workspace::Workspaces::default();
+        assert!(!dir.join(JOURNAL).exists());
+        assert!(ensure_export_destination(&alias.join(JOURNAL), &dir, &workspaces).is_err());
+        assert!(ensure_export_destination(&dir.join(JOURNAL), &alias, &workspaces).is_err());
+        assert!(ensure_export_destination(&alias.join("backup.json"), &dir, &workspaces).is_ok());
+        fs::remove_file(alias).unwrap();
         fs::remove_dir_all(dir).unwrap();
     }
 
