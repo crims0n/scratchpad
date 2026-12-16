@@ -638,12 +638,18 @@ function applyNoteDeletion(note) {
     notes = [{ id: `note_${window.crypto.randomUUID()}`, title: "Untitled Scratchpad", content: "",
       updatedAt: Date.now(), isTitleLocked: false, isPinned: false, folderId: null }];
   }
-  if (activeNoteId === note.id) activeNoteId = notes[0].id;
+  const deletedPrimary = activeNoteId === note.id;
+  if (deletedPrimary) activeNoteId = notes[0].id;
   triggerSavingState();
   try {
     refreshTrashUi();
     renderNoteList(searchInput.value);
-    loadActiveNote({ reloadSecondary: true });
+    if (deletedPrimary) {
+      loadActiveNote();
+    } else {
+      syncSecondaryNoteUi();
+      if (isFindAllNotesMode) renderFindResults();
+    }
   } catch (error) {
     console.error("Could not render note deletion", error);
   }
@@ -914,7 +920,7 @@ function createNote(title = "Untitled Scratchpad", content = "", folderId = unde
   
   const saved = saveNotesToStorage({ syncWorkspace: true });
   renderNoteList();
-  loadActiveNote({ reloadSecondary: true });
+  loadActiveNote();
   
   const activeItem = noteList.querySelector(`[data-id="${newNote.id}"]`);
   if (typeof activeItem?.scrollIntoView === "function") {

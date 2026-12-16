@@ -413,3 +413,58 @@ test("selecting a newly restored note in an empty secondary pane clears the plac
   assert.equal(secondaryEditor.readOnly, false);
   assert.equal(secondaryEditor.value, NOTES[1].content);
 });
+
+test("deleting an unrelated note preserves both editor sessions", async () => {
+  const app = await bootApp({ instance: 12, storage: {
+    scratchpad_notes: [...NOTES, { ...NOTES[1], id: "unrelated", title: "Unrelated" }]
+  } });
+  const primary = getAppElement("editor");
+  const secondary = getAppElement("secondary-editor");
+  app.click("split-note-btn");
+
+  for (const editor of [primary, secondary]) {
+    editor.applyEdit({ value: `${editor.value} edited`, selectionStart: 1, selectionEnd: 4 });
+    editor.scrollTop = 27;
+  }
+
+  document.querySelector('[data-id="unrelated"] .note-item-delete').click();
+  await settle();
+  assert.ok(app.read("scratchpad_trash").some(({ note }) => note.id === "unrelated"));
+  assert.equal(document.querySelector('#secondary-note-select option[value="unrelated"]'), null);
+  for (const [editor, note] of [[primary, NOTES[0]], [secondary, NOTES[1]]]) {
+    assert.equal(editor.value, `${note.content} edited`);
+    assert.equal(editor.selectionStart, 1);
+    assert.equal(editor.selectionEnd, 4);
+    assert.equal(editor.scrollTop, 27);
+    assert.equal(editor.undo(), true);
+    assert.equal(editor.value, note.content);
+  }
+
+  const primaryVersion = primary.documentVersion;
+  document.querySelector(`[data-id="${NOTES[1].id}"] .note-item-delete`).click();
+  await settle();
+  assert.equal(primary.documentVersion, primaryVersion);
+  assert.equal(secondary.value, "");
+  assert.equal(secondary.readOnly, true);
+  await settle(450);
+});
+
+test("creating a note in the primary pane preserves the secondary editor session", async () => {
+  const app = await bootApp({ instance: 13, storage: { scratchpad_notes: NOTES } });
+  const primary = getAppElement("editor");
+  const secondary = getAppElement("secondary-editor");
+  app.click("split-note-btn");
+  secondary.applyEdit({ value: "Edited second note", selectionStart: 2, selectionEnd: 5 });
+  secondary.scrollTop = 31;
+
+  app.click("new-note-btn");
+  assert.equal(primary.value, "");
+  assert.equal(document.getElementById("secondary-note-select").value, NOTES[1].id);
+  assert.equal(secondary.value, "Edited second note");
+  assert.equal(secondary.selectionStart, 2);
+  assert.equal(secondary.selectionEnd, 5);
+  assert.equal(secondary.scrollTop, 31);
+  assert.equal(secondary.undo(), true);
+  assert.equal(secondary.value, NOTES[1].content);
+  await settle(450);
+});
