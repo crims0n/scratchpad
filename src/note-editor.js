@@ -129,6 +129,12 @@ export function createNoteEditor(element, { label, placeholder = "" } = {}) {
     get contentDOM() { return view.contentDOM; },
     get value() { return view.state.doc.toString(); },
     get documentVersion() { return documentVersion; },
+    // Line and column of an offset without materializing the document.
+    lineColumnAt(offset) {
+      const doc = view.state.doc;
+      const line = doc.lineAt(Math.max(0, Math.min(doc.length, offset)));
+      return { line: line.number, column: Math.max(0, Math.min(doc.length, offset)) - line.from + 1 };
+    },
     set value(value) { this.loadDocument(value); },
     // Loading a note/collection resets history even when its text is identical.
     // This prevents Undo from copying edits from the previously displayed note.

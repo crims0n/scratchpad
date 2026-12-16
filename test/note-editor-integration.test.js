@@ -128,3 +128,23 @@ test("context Cut and Paste use undoable transactions and cannot cross a note sw
   assert.deepEqual([editor.selectionStart, editor.selectionEnd], [0, 9]);
   assert.equal(document.activeElement, editor.contentDOM);
 });
+
+test("the status bar reads the caret's line from the editor and refreshes counts only when text changes", async () => {
+  const app = await bootApp({ instance: 40, storage: { scratchpad_notes: [
+    { id: "s", title: "S", content: "one two\nthree four five\nsix", updatedAt: 1, isTitleLocked: true }
+  ] } });
+  const { document, Event } = app.dom.window;
+  const editor = getAppElement("editor");
+  editor.setSelectionRange(14, 14);
+  editor.dispatchEvent(new Event("keyup"));
+  assert.equal(document.getElementById("cursor-position").textContent, "Ln 2, Col 7");
+  assert.match(document.getElementById("word-char-count").textContent, /^6 words • 27 characters/);
+  editor.setSelectionRange(8, 23, "backward");
+  editor.dispatchEvent(new Event("select"));
+  assert.equal(document.getElementById("cursor-position").textContent, "Ln 2, Col 1");
+  assert.match(document.getElementById("selection-count").textContent, /^3 words • 15 characters selected/);
+  editor.applyEdit({ value: "only\ntwo words", selectionStart: 14, selectionEnd: 14 });
+  editor.dispatchEvent(new Event("keyup"));
+  assert.match(document.getElementById("word-char-count").textContent, /^3 words • 14 characters/);
+  assert.equal(document.getElementById("cursor-position").textContent, "Ln 2, Col 10");
+});
