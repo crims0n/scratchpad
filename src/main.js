@@ -3479,7 +3479,8 @@ function handlePreviewLinkClick(event) {
 }
 
 function escapeHTML(str) {
-  return str.replace(/[&<>'"]/g, 
+  // Error messages and other untyped values may be missing or non-strings.
+  return String(str ?? "").replace(/[&<>'"]/g, 
     tag => ({
       '&': '&amp;',
       '<': '&lt;',
@@ -5394,7 +5395,8 @@ function loadSavedThemes() {
   } catch (e) {}
 
   const storedThemeId = prefs.get("scratchpad_active_theme");
-  const savedThemeId = LEGACY_THEME_IDS[storedThemeId] || storedThemeId;
+  const savedThemeId = typeof storedThemeId === "string" && Object.hasOwn(LEGACY_THEME_IDS, storedThemeId)
+    ? LEGACY_THEME_IDS[storedThemeId] : storedThemeId;
   const themeExists = [...PRESET_THEMES, ...customThemes]
     .some((theme) => theme.id === savedThemeId);
 
