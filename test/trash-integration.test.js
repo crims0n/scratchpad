@@ -179,3 +179,45 @@ test("page exit retries a failed deletion with the ordered trash and notes write
     Storage.prototype.setItem = originalWrite;
   }
 });
+
+test("restoring into an empty collection opens the note after it is saved", async () => {
+  const deleted = { id: "deleted", note, deletedAt: 2 };
+  const app = await bootApp({ instance: 4, storage: {
+    scratchpad_notes: [], scratchpad_folders: folders, scratchpad_trash: [deleted]
+  } });
+  const { document, Storage } = app.dom.window;
+  const editor = getAppElement("editor");
+  const title = getAppElement("note-title");
+  const prompt = document.getElementById("empty-collection-prompt");
+  const restore = () => document.querySelector('[data-trash-id="deleted"]').click();
+  assert.equal(editor.readOnly, true);
+  assert.equal(prompt.hidden, false);
+  app.click("trash-btn");
+
+  const originalWrite = Storage.prototype.setItem;
+  Storage.prototype.setItem = function(key, value) {
+    if (key === "scratchpad_notes") throw new Error("Quota exceeded");
+    return originalWrite.call(this, key, value);
+  };
+  try {
+    restore();
+    await settle();
+    assert.equal(editor.readOnly, true);
+    assert.equal(editor.value, "");
+    assert.deepEqual(app.read("scratchpad_notes"), []);
+    assert.deepEqual(app.read("scratchpad_trash"), [deleted]);
+  } finally {
+    Storage.prototype.setItem = originalWrite;
+  }
+
+  restore();
+  await settle();
+  assert.deepEqual(app.read("scratchpad_trash"), []);
+  assert.equal(app.read("scratchpad_notes")[0].id, note.id);
+  assert.equal(document.querySelector(".note-item.active")?.dataset.id, note.id);
+  assert.equal(prompt.hidden, true);
+  assert.equal(editor.readOnly, false);
+  assert.equal(editor.value, note.content);
+  assert.equal(title.readOnly, false);
+  assert.equal(title.value, note.title);
+});
