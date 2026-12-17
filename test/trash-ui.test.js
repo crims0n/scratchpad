@@ -33,3 +33,71 @@ test("trash confirmation captures its collection and entries and supports keyboa
   assert.equal(document.activeElement.id, "trash-btn");
   ui.close(); dom.window.close();
 });
+
+for (const action of ["restore", "empty"]) {
+  test(`Trash stays open during ${action} and enables retry after a failure`, async () => {
+    const dom = new JSDOM(html, { pretendToBeVisual: true });
+    const { document, MouseEvent, KeyboardEvent } = dom.window;
+    globalThis.document = document;
+    globalThis.window = dom.window;
+    const entry = { id: "first", note: { title: "First" }, deletedAt: 1 };
+    const state = { collectionId: "one", entries: [entry] };
+    let rejectAction;
+    const pending = new Promise((resolve, reject) => { rejectAction = reject; });
+    let calls = 0;
+    const run = async () => {
+      calls += 1;
+      if (calls === 1) await pending;
+      state.entries = [];
+    };
+    createTrashUi({ state: () => state, restore: run, empty: run });
+    const element = id => document.getElementById(id);
+    const trash = element("trash-btn");
+    const backdrop = element("trash-modal-backdrop");
+    const close = element("close-trash-btn");
+    const empty = element("trash-menu-empty");
+    const button = () => action === "restore"
+      ? document.querySelector("[data-trash-id]")
+      : element("confirm-empty-trash-btn");
+    const key = key => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", {
+      key, bubbles: true, cancelable: true
+    }));
+    if (action === "restore") {
+      trash.click();
+    } else {
+      trash.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+      empty.click();
+    }
+    try {
+      button().click();
+      assert.equal(calls, 1);
+      assert.equal(button().disabled, true);
+      assert.equal(empty.disabled, true);
+      close.click();
+      assert.equal(backdrop.getAttribute("aria-hidden"), "false", "Close cannot dismiss a pending operation");
+      assert.equal(document.activeElement.id, "trash-modal");
+      assert.equal(key("Tab"), false, "Tab cannot leave the busy dialog");
+      backdrop.click();
+      assert.equal(backdrop.getAttribute("aria-hidden"), "false", "Backdrop cannot dismiss a pending operation");
+      key("Escape");
+      assert.equal(backdrop.getAttribute("aria-hidden"), "false", "Escape cannot dismiss a pending operation");
+
+      rejectAction(new Error("Disk full"));
+      await new Promise(resolve => setTimeout(resolve, 0));
+      assert.match(element("trash-status").textContent, /Could not complete trash action: Disk full/);
+      assert.equal(empty.disabled, false);
+      assert.equal(close.disabled, false);
+      assert.equal(button().disabled, false);
+      button().click();
+      await new Promise(resolve => setTimeout(resolve, 0));
+      assert.equal(calls, 2);
+      assert.equal(empty.disabled, true, "Empty Trash remains unavailable after emptying the list");
+      assert.equal(element("trash-status").textContent, "Trash is empty.");
+      key("Escape");
+      assert.equal(backdrop.getAttribute("aria-hidden"), "true");
+      assert.equal(document.activeElement, trash);
+    } finally {
+      dom.window.close();
+    }
+  });
+}

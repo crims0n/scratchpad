@@ -573,13 +573,18 @@ const trashUi = createTrashUi({
     const nextTrash = trash.filter(entry => entry.id !== id);
     await persistTrashState(insertNoteBelowPinned(notes, note), nextTrash);
     // Preserve edits made to other notes while persistence was in flight.
+    const wasEmpty = notes.length === 0;
     note.folderId = validFolderId(note.folderId, folders);
     notes = insertNoteBelowPinned(notes, note);
     trash = nextTrash;
+    if (wasEmpty) {
+      activeNoteId = note.id;
+      loadActiveNote();
+    } else {
+      populateSecondaryNoteSelect();
+    }
     if (noteSaveDebounceTimers.size === 0) setSavedState();
-    refreshTrashUi();
     renderNoteList(searchInput.value);
-    populateSecondaryNoteSelect();
     scheduleMcpSnapshotUpdate();
   }),
   empty: (ids, collectionId) => enqueueWorkspaceOperation(async () => {
@@ -597,7 +602,6 @@ const trashUi = createTrashUi({
     }
     trash = nextTrash;
     if (noteSaveDebounceTimers.size === 0) setSavedState();
-    refreshTrashUi();
     scheduleMcpSnapshotUpdate();
   })
 });

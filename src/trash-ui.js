@@ -16,15 +16,22 @@ export function createTrashUi(adapter) {
   let busy = false;
   let pendingEmpty = null;
   let previousFocus = null;
+  let actionError = null;
 
+  // Collection transitions can close the dialog while waiting for the save queue.
   function close() {
     menu.style.display = "none";
     if (!open) return;
     open = false;
     pendingEmpty = null;
+    actionError = null;
     backdrop.style.display = "none";
     backdrop.setAttribute("aria-hidden", "true");
     if (previousFocus?.isConnected) previousFocus.focus({ preventScroll: true });
+  }
+
+  function dismiss() {
+    if (!busy) close();
   }
 
   function refresh() {
@@ -34,14 +41,20 @@ export function createTrashUi(adapter) {
     button.classList.toggle("has-trash", entries.length > 0);
     menuEmpty.disabled = entries.length === 0 || Boolean(error) || busy;
     if (!open) return;
+    closeButton.disabled = busy;
     confirmation.hidden = !pendingEmpty;
     list.hidden = Boolean(pendingEmpty);
     confirmButton.disabled = busy;
     cancelButton.disabled = busy;
     list.replaceChildren();
     if (error) { status.textContent = error; return; }
-    status.textContent = pendingEmpty ? `This permanently deletes ${pendingEmpty.ids.length} deleted note${pendingEmpty.ids.length === 1 ? "" : "s"}. This cannot be undone.`
-      : entries.length ? "Deleted notes stay here until you empty the trash." : "Trash is empty.";
+    if (busy) status.textContent = "Updating Trash…";
+    else if (actionError) status.textContent = actionError;
+    else if (pendingEmpty) {
+      status.textContent = `This permanently deletes ${pendingEmpty.ids.length} deleted note${pendingEmpty.ids.length === 1 ? "" : "s"}. This cannot be undone.`;
+    } else {
+      status.textContent = entries.length ? "Deleted notes stay here until you empty the trash." : "Trash is empty.";
+    }
     for (const entry of [...entries].reverse()) {
       const row = document.createElement("li");
       const details = document.createElement("div");
@@ -66,23 +79,23 @@ export function createTrashUi(adapter) {
   async function run(operation) {
     if (busy) return;
     busy = true;
+    actionError = null;
     refresh();
+    modal.focus({ preventScroll: true });
     try {
       await operation();
       pendingEmpty = null;
-      refresh();
-      if (open) closeButton.focus({ preventScroll: true });
     } catch (error) {
-      status.textContent = `Could not complete trash action: ${error.message || error}`;
+      if (open) actionError = `Could not complete trash action: ${error.message || error}`;
     } finally {
       busy = false;
-      confirmButton.disabled = false;
-      cancelButton.disabled = false;
-      list.querySelectorAll("button").forEach(button => { button.disabled = false; });
+      refresh();
+      if (open) (pendingEmpty ? confirmButton : closeButton).focus({ preventScroll: true });
     }
   }
 
   function show(empty = false) {
+    if (open || busy) return;
     menu.style.display = "none";
     previousFocus = button;
     const { entries, collectionId, error } = adapter.state();
@@ -97,6 +110,7 @@ export function createTrashUi(adapter) {
   function showMenu(event) {
     event.preventDefault();
     event.stopPropagation();
+    if (open || busy) return;
     refresh();
     const rect = button.getBoundingClientRect();
     const x = event.clientX || rect.left;
@@ -115,9 +129,14 @@ export function createTrashUi(adapter) {
   menuEmpty.addEventListener("click", () => show(true));
   document.addEventListener("click", () => { menu.style.display = "none"; });
   window.addEventListener("blur", () => { menu.style.display = "none"; });
-  closeButton.addEventListener("click", close);
-  backdrop.addEventListener("click", event => { if (event.target === backdrop) close(); });
-  cancelButton.addEventListener("click", () => { pendingEmpty = null; refresh(); closeButton.focus(); });
+  closeButton.addEventListener("click", dismiss);
+  backdrop.addEventListener("click", event => { if (event.target === backdrop) dismiss(); });
+  cancelButton.addEventListener("click", () => {
+    pendingEmpty = null;
+    actionError = null;
+    refresh();
+    closeButton.focus();
+  });
   confirmButton.addEventListener("click", () => {
     if (!pendingEmpty) return;
     const { ids, collectionId } = pendingEmpty;
@@ -130,8 +149,9 @@ export function createTrashUi(adapter) {
     }
     // Keep global editing shortcuts out of the trash dialog.
     event.stopImmediatePropagation();
-    if (event.key === "Escape") { event.preventDefault(); close(); }
+    if (event.key === "Escape") { event.preventDefault(); dismiss(); }
     if (event.key === "Tab") {
+      if (busy) { event.preventDefault(); modal.focus({ preventScroll: true }); return; }
       const focusable = [...modal.querySelectorAll("button:not([disabled])")]
         .filter(element => !element.closest("[hidden]"));
       const first = focusable[0]; const last = focusable.at(-1);
