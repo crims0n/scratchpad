@@ -1,48 +1,86 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use rusqlite::{Connection, OpenFlags};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-fn open_connection(
-    path: &Path,
-    flags: rusqlite::OpenFlags,
-) -> Result<rusqlite::Connection, String> {
-    #[cfg(unix)]
-    let (flags, created) = if flags.contains(rusqlite::OpenFlags::SQLITE_OPEN_CREATE) {
-        // Precreate only new files. SQLite's Unix VFS gives new journal/WAL
-        // files the database's mode, so there is no per-save permission work.
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-        let created = match options.open(path) {
-            Ok(file) => Some(file),
-            // A file that appeared after the native choice is existing data:
-            // do not truncate it or change its sharing permissions.
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => None,
-            Err(error) => return Err(error.to_string()),
-        };
-        (flags & !rusqlite::OpenFlags::SQLITE_OPEN_CREATE, created)
-    } else {
-        (flags, None)
-    };
+pub(crate) mod schema;
+
+fn sqlite_connection(path: &Path, flags: OpenFlags) -> Result<Connection, String> {
     #[cfg(all(feature = "appstore", target_os = "macos"))]
-    if let Err(error) = crate::appstore_files::allow_sqlite_sidecars(path) {
-        if let Some(file) = created.as_ref() {
-            remove_empty_created_file(path, file);
+    crate::appstore_files::allow_sqlite_sidecars(path)?;
+    Connection::open_with_flags(path, flags | OpenFlags::SQLITE_OPEN_NOFOLLOW)
+        .map_err(|error| error.to_string())
+}
+
+fn validate_existing_file(path: &Path) -> Result<(), String> {
+    let probe = sqlite_connection(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let snapshot = probe
+        .unchecked_transaction()
+        .map_err(|error| error.to_string())?;
+    schema::validate(&snapshot)?;
+    Ok(())
+}
+
+fn open_connection(path: &Path, flags: OpenFlags) -> Result<Connection, String> {
+    let existing_flags = flags & !OpenFlags::SQLITE_OPEN_CREATE;
+    if flags.contains(OpenFlags::SQLITE_OPEN_CREATE) {
+        if let Some(connection) = create_workspace(path, existing_flags)? {
+            return Ok(connection);
         }
-        return Err(error);
     }
-    let result =
-        rusqlite::Connection::open_with_flags(path, flags).map_err(|error| error.to_string());
-    #[cfg(unix)]
+    // A path can be replaced after authorization. Check the current file
+    // before SQLite opens it for writing or recovery.
+    validate_existing_file(path)?;
+    let connection = sqlite_connection(path, existing_flags)?;
+    schema::ensure_existing(&connection)?;
+    Ok(connection)
+}
+
+#[cfg(unix)]
+fn create_workspace(path: &Path, flags: OpenFlags) -> Result<Option<Connection>, String> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    // Only an exclusive create may initialize an empty file. SQLite uses the
+    // database's mode for Unix journal and WAL files.
+    let file = match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+    };
+    let result = sqlite_connection(path, flags).and_then(|connection| {
+        schema::initialize(&connection)?;
+        Ok(Some(connection))
+    });
     if result.is_err() {
-        if let Some(file) = created.as_ref() {
-            remove_empty_created_file(path, file);
-        }
+        remove_empty_created_file(path, &file);
     }
     result
+}
+
+#[cfg(not(unix))]
+fn create_workspace(path: &Path, flags: OpenFlags) -> Result<Option<Connection>, String> {
+    // Stage the database next to its destination and publish it without
+    // replacing a file that appeared since the picker returned.
+    let parent = path.parent().ok_or("Workspace has no parent directory")?;
+    let staged = tempfile::NamedTempFile::new_in(parent).map_err(|error| error.to_string())?;
+    let connection = sqlite_connection(staged.path(), flags)?;
+    schema::initialize(&connection)?;
+    drop(connection);
+    match staged.persist_noclobber(path) {
+        Ok(_) => sqlite_connection(path, flags).and_then(|connection| {
+            schema::ensure_existing(&connection)?;
+            Ok(Some(connection))
+        }),
+        Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => Ok(None),
+        Err(error) => Err(error.error.to_string()),
+    }
 }
 
 #[cfg(unix)]
@@ -114,6 +152,10 @@ impl Workspaces {
             return Err("Workspace file is missing; open it again from the Scratchpad menu".into());
         }
         let can_create = allow_create && !path.exists();
+        if !can_create {
+            validate_existing_file(&path)
+                .map_err(|error| format!("Could not open workspace: {error}"))?;
+        }
         let mut grants = self.0.lock().map_err(|error| error.to_string())?;
         let current = grants.current.clone();
         grants
@@ -214,6 +256,7 @@ impl Workspaces {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::write_legacy_workspace;
 
     fn directory() -> crate::test_support::TestDirectory {
         crate::test_support::TestDirectory::new("grants")
@@ -267,9 +310,8 @@ mod tests {
                 })
                 .unwrap();
             assert_eq!(mode, journal_mode);
-            plain
-                .execute_batch("CREATE TABLE notes(title TEXT); PRAGMA user_version=7;")
-                .unwrap();
+            schema::migrate(&plain).unwrap();
+            plain.pragma_update(None, "user_version", 7).unwrap();
             drop(plain);
 
             let workspaces = Workspaces::default();
@@ -278,7 +320,11 @@ mod tests {
                 workspaces
                     .open(path.to_str().unwrap())
                     .unwrap()
-                    .execute("INSERT INTO notes VALUES (?1)", [title])
+                    .execute(
+                        "INSERT INTO notes (id, title, content, updatedAt, isTitleLocked)
+                         VALUES (?1, ?1, '', 1, 0)",
+                        [title],
+                    )
                     .unwrap();
             }
 
@@ -325,7 +371,7 @@ mod tests {
                 let path = directory.join("workspace.sqlite");
                 let expected_mode = if existing { 0o640 } else { 0o600 };
                 if existing {
-                    std::fs::write(&path, "").unwrap();
+                    write_legacy_workspace(&path);
                     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(expected_mode))
                         .unwrap();
                 }
@@ -335,8 +381,8 @@ mod tests {
                 connection
                     .execute_batch(&format!(
                         "PRAGMA journal_mode={journal_mode};
-                         CREATE TABLE test (body TEXT);
-                         INSERT INTO test VALUES ('keep this note');"
+                         INSERT INTO notes (id, title, content, updatedAt, isTitleLocked)
+                         VALUES ('one', 'One', 'keep this note', 1, 0);"
                     ))
                     .unwrap();
                 let suffixes: &[&str] = if journal_mode == "WAL" {
@@ -356,7 +402,7 @@ mod tests {
                 drop(connection);
                 let reopened = workspaces.open(path.to_str().unwrap()).unwrap();
                 let body: String = reopened
-                    .query_row("SELECT body FROM test", [], |row| row.get(0))
+                    .query_row("SELECT content FROM notes", [], |row| row.get(0))
                     .unwrap();
                 assert_eq!(body, "keep this note");
                 drop(reopened);
@@ -372,9 +418,12 @@ mod tests {
         let workspaces = Workspaces::default();
         workspaces.authorize(&path, true).unwrap();
         let external = rusqlite::Connection::open(&path).unwrap();
+        schema::migrate(&external).unwrap();
         external
-            .execute_batch(
-                "CREATE TABLE test (body TEXT); INSERT INTO test VALUES ('existing note');",
+            .execute(
+                "INSERT INTO notes (id, title, content, updatedAt, isTitleLocked)
+                 VALUES ('one', 'One', 'existing note', 1, 0)",
+                [],
             )
             .unwrap();
         drop(external);
@@ -385,7 +434,7 @@ mod tests {
         }
         let connection = workspaces.open(path.to_str().unwrap()).unwrap();
         let body: String = connection
-            .query_row("SELECT body FROM test", [], |row| row.get(0))
+            .query_row("SELECT content FROM notes", [], |row| row.get(0))
             .unwrap();
         assert_eq!(body, "existing note");
         #[cfg(unix)]
@@ -398,6 +447,68 @@ mod tests {
         }
         drop(connection);
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn open_and_create_choices_reject_foreign_and_empty_files_without_writing() {
+        let directory = directory();
+        let workspaces = Workspaces::default();
+        let current = workspaces
+            .authorize(&directory.join("current.db"), true)
+            .unwrap();
+        drop(workspaces.open(current.to_str().unwrap()).unwrap());
+        workspaces.set_current(Some(&current)).unwrap();
+
+        for (file, sql) in [
+            (
+                "inventory.db",
+                "CREATE TABLE inventory (name TEXT); INSERT INTO inventory VALUES ('pencil');",
+            ),
+            ("uninitialized.db", ""),
+            (
+                "unrelated-notes.db",
+                "CREATE TABLE notes (id INTEGER PRIMARY KEY, title TEXT); PRAGMA user_version=1;",
+            ),
+            ("other-app.db", "PRAGMA application_id=1234;"),
+            // A foreign database that an older Scratchpad already modified
+            // still has its original table beside the Scratchpad ones.
+            ("mixed.db", "CREATE TABLE inventory (name TEXT);"),
+        ] {
+            let path = directory.join(file);
+            std::fs::File::create(&path).unwrap();
+            let connection = Connection::open(&path).unwrap();
+            if matches!(file, "mixed.db" | "other-app.db") {
+                schema::migrate(&connection).unwrap();
+            }
+            connection.execute_batch(sql).unwrap();
+            drop(connection);
+            let bytes = std::fs::read(&path).unwrap();
+
+            for allow_create in [false, true] {
+                let error = workspaces.authorize(&path, allow_create).unwrap_err();
+                assert!(error.contains(schema::INVALID), "{file}: {error}");
+                assert!(workspaces.open(path.to_str().unwrap()).is_err());
+                assert_eq!(std::fs::read(&path).unwrap(), bytes, "{file}");
+            }
+        }
+        assert_eq!(workspaces.current_decision().unwrap(), Some(Some(current)));
+    }
+
+    #[test]
+    fn create_choice_rejects_a_foreign_file_that_appears_before_the_first_open() {
+        let directory = directory();
+        let workspaces = Workspaces::default();
+        let path = workspaces
+            .authorize(&directory.join("appeared.db"), true)
+            .unwrap();
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch("CREATE TABLE inventory (name TEXT);")
+            .unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let error = workspaces.open(path.to_str().unwrap()).unwrap_err();
+        assert!(error.contains(schema::INVALID), "{error}");
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
     }
 
     #[test]
@@ -427,6 +538,13 @@ mod tests {
         drop(workspaces.open(path.to_str().unwrap()).unwrap());
         assert!(path.is_file());
         drop(workspaces.open(path.to_str().unwrap()).unwrap());
+        let connection = Connection::open(&path).unwrap();
+        let application_id: i64 = connection
+            .pragma_query_value(None, "application_id", |row| row.get(0))
+            .unwrap();
+        assert_eq!(application_id, 0x5343_5044);
+        drop(connection);
+        assert!(Workspaces::default().authorize(&path, false).is_ok());
         std::fs::remove_file(&path).unwrap();
         assert!(workspaces.open(path.to_str().unwrap()).is_err());
         assert!(!path.exists());
@@ -551,7 +669,7 @@ mod tests {
     fn windows_grants_accept_normal_and_verbatim_aliases_but_return_simplified_paths() {
         let directory = directory();
         let path = directory.join("workspace.sqlite");
-        std::fs::write(&path, "").unwrap();
+        write_legacy_workspace(&path);
         let verbatim = std::fs::canonicalize(&path).unwrap();
         let workspaces = Workspaces::default();
         let granted = workspaces.authorize(&verbatim, false).unwrap();
@@ -569,7 +687,7 @@ mod tests {
         let chosen = directory.join("chosen.sqlite");
         let other = directory.join("other.sqlite");
         let link = directory.join("link.sqlite");
-        std::fs::write(&chosen, "").unwrap();
+        write_legacy_workspace(&chosen);
         std::fs::write(&other, "sentinel").unwrap();
         std::os::unix::fs::symlink(&chosen, &link).unwrap();
         let workspaces = Workspaces::default();

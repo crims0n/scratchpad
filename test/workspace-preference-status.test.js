@@ -12,7 +12,7 @@ test("a missing native workspace is reported as unavailable, without trying to o
   const app = await boot({}, { load_workspace_preference: () => {
     throw { kind: "workspace-unavailable", message: "file is missing" };
   } });
-  assert.match(document.getElementById("save-status").textContent, /Workspace unavailable; using local notes/);
+  assert.match(document.getElementById("save-status").textContent, /Workspace unavailable\. Using local notes\. file is missing/);
   assert.deepEqual(app.sidebarTitles(), ["Local note"]);
   assert.deepEqual(app.read("scratchpad_notes"), notes);
   assert.equal(app.invocations.some(call => call.command === "load_db_notes"), false);

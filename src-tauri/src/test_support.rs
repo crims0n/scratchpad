@@ -32,3 +32,8 @@ impl Drop for TestDirectory {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
+
+pub(crate) fn write_legacy_workspace(path: &Path) {
+    let connection = rusqlite::Connection::open(path).unwrap();
+    crate::workspace::schema::migrate(&connection).unwrap();
+}

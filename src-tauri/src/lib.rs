@@ -295,132 +295,6 @@ pub(crate) struct TrashEntry {
     folder_name: Option<String>,
 }
 
-// Bump when a migration step is added below. Workspaces from before this
-// version have user_version 0 and run the same idempotent steps once.
-const WORKSPACE_SCHEMA_VERSION: i64 = 1;
-
-fn workspace_schema_version(conn: &rusqlite::Connection) -> Result<i64, String> {
-    conn.query_row("PRAGMA user_version", [], |row| row.get(0))
-        .map_err(|e| e.to_string())
-}
-
-// Two processes can open one workspace at once. Checking and migrating under
-// an IMMEDIATE transaction means only one of them runs the steps; the other
-// waits for the write lock, sees the new version, and does nothing.
-fn ensure_workspace_schema(conn: &rusqlite::Connection) -> Result<(), String> {
-    if workspace_schema_version(conn)? == WORKSPACE_SCHEMA_VERSION {
-        return Ok(());
-    }
-    // A write-protected workspace cannot take the write lock. It still loads if
-    // its tables are already current; otherwise the queries report what is missing.
-    if conn
-        .is_readonly(rusqlite::MAIN_DB)
-        .map_err(|e| e.to_string())?
-    {
-        return Ok(());
-    }
-    let transaction =
-        rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
-            .map_err(|e| e.to_string())?;
-    let version = workspace_schema_version(&transaction)?;
-    if version == WORKSPACE_SCHEMA_VERSION {
-        return Ok(());
-    }
-    migrate_workspace_schema(&transaction)?;
-    // A workspace written by a newer Scratchpad keeps its higher version.
-    if version < WORKSPACE_SCHEMA_VERSION {
-        transaction
-            .pragma_update(None, "user_version", WORKSPACE_SCHEMA_VERSION)
-            .map_err(|e| e.to_string())?;
-    }
-    transaction.commit().map_err(|e| e.to_string())
-}
-
-fn migrate_workspace_schema(conn: &rusqlite::Connection) -> Result<(), String> {
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS trash (id TEXT PRIMARY KEY, entry TEXT NOT NULL)",
-        [],
-    )
-    .map_err(|e| e.to_string())?;
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS notes (
-            id TEXT PRIMARY KEY,
-            title TEXT NOT NULL,
-            content TEXT NOT NULL,
-            updatedAt INTEGER NOT NULL,
-            isTitleLocked INTEGER NOT NULL,
-            isPinned INTEGER NOT NULL DEFAULT 0,
-            folderId TEXT,
-            sortOrder INTEGER NOT NULL DEFAULT 0
-        )",
-        [],
-    )
-    .map_err(|e| e.to_string())?;
-
-    let has_sort_order: bool = conn
-        .query_row(
-            "SELECT EXISTS(
-                SELECT 1 FROM pragma_table_info('notes') WHERE name = 'sortOrder'
-            )",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(|e| e.to_string())?;
-
-    if !has_sort_order {
-        conn.execute(
-            "ALTER TABLE notes ADD COLUMN sortOrder INTEGER NOT NULL DEFAULT 0",
-            [],
-        )
-        .map_err(|e| e.to_string())?;
-    }
-
-    let has_is_pinned: bool = conn
-        .query_row(
-            "SELECT EXISTS(
-                SELECT 1 FROM pragma_table_info('notes') WHERE name = 'isPinned'
-            )",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(|e| e.to_string())?;
-
-    if !has_is_pinned {
-        conn.execute(
-            "ALTER TABLE notes ADD COLUMN isPinned INTEGER NOT NULL DEFAULT 0",
-            [],
-        )
-        .map_err(|e| e.to_string())?;
-    }
-
-    let has_folder_id: bool = conn
-        .query_row(
-            "SELECT EXISTS(
-                SELECT 1 FROM pragma_table_info('notes') WHERE name = 'folderId'
-            )",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(|e| e.to_string())?;
-
-    if !has_folder_id {
-        conn.execute("ALTER TABLE notes ADD COLUMN folderId TEXT", [])
-            .map_err(|e| e.to_string())?;
-    }
-
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS folders (
-            id TEXT PRIMARY KEY,
-            name TEXT NOT NULL,
-            sortOrder INTEGER NOT NULL DEFAULT 0
-        )",
-        [],
-    )
-    .map_err(|e| e.to_string())?;
-
-    Ok(())
-}
-
 #[tauri::command]
 fn save_file_native(
     app: tauri::AppHandle,
@@ -561,7 +435,6 @@ fn workspace_collection_initialized(
     db_path: String,
 ) -> Result<bool, String> {
     let conn = workspaces.open(&db_path)?;
-    ensure_workspace_schema(&conn)?;
     let exists: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='collection_metadata')", [], |row| row.get(0))
         .map_err(|error| error.to_string())?;
     if !exists {
@@ -742,7 +615,6 @@ fn load_db_notes(
     db_path: String,
 ) -> Result<Vec<Note>, String> {
     let conn = workspaces.open(&db_path)?;
-    ensure_workspace_schema(&conn)?;
 
     let mut stmt = conn
         .prepare(
@@ -783,7 +655,6 @@ fn save_note_db(
     sort_order: i64,
 ) -> Result<(), String> {
     let mut conn = workspaces.open(&db_path)?;
-    ensure_workspace_schema(&conn)?;
 
     let transaction = conn
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -839,7 +710,6 @@ fn load_db_folders(
     db_path: String,
 ) -> Result<Vec<Folder>, String> {
     let conn = workspaces.open(&db_path)?;
-    ensure_workspace_schema(&conn)?;
 
     let mut stmt = conn
         .prepare("SELECT id, name FROM folders ORDER BY sortOrder ASC, name COLLATE NOCASE ASC")
@@ -866,7 +736,6 @@ fn load_db_trash(
     db_path: String,
 ) -> Result<Vec<TrashEntry>, String> {
     let conn = workspaces.open(&db_path)?;
-    ensure_workspace_schema(&conn)?;
     let mut stmt = conn
         .prepare("SELECT entry FROM trash ORDER BY rowid")
         .map_err(|e| e.to_string())?;
@@ -902,7 +771,6 @@ fn save_workspace_db(
         }
     }
     let mut conn = workspaces.open(&db_path)?;
-    ensure_workspace_schema(&conn)?;
 
     let transaction = conn
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -1567,6 +1435,65 @@ mod tests {
         fs::remove_file(preferences).unwrap();
     }
 
+    #[test]
+    fn remembered_foreign_database_is_unavailable_and_unchanged() {
+        let directory = crate::test_support::TestDirectory::new("invalid-workspace-preference");
+        let path = directory.join("inventory.db");
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch("CREATE TABLE inventory (name TEXT)")
+            .unwrap();
+        let bytes = fs::read(&path).unwrap();
+        let workspaces = Workspaces::default();
+
+        let error =
+            restore_workspace_access(&workspaces, Some(path.to_string_lossy().into_owned()))
+                .unwrap_err();
+        assert_eq!(error.kind, "workspace-unavailable");
+        assert!(error
+            .message
+            .contains("Unsupported Scratchpad workspace format"));
+        assert_eq!(workspaces.current_decision().unwrap(), Some(None));
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn a_workspace_replaced_with_a_foreign_database_cannot_be_loaded_or_saved() {
+        let directory = crate::test_support::TestDirectory::new("replaced-workspace");
+        let path = directory.join("workspace.db");
+        let db_path = path.to_string_lossy().into_owned();
+        let app = workspace_app(Some(&path));
+        let workspaces = app.state::<Workspaces>();
+        assert!(load_db_notes(workspaces.clone(), db_path.clone())
+            .unwrap()
+            .is_empty());
+        workspaces.set_current(Some(&path)).unwrap();
+
+        fs::remove_file(&path).unwrap();
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch("CREATE TABLE inventory (name TEXT)")
+            .unwrap();
+        let bytes = fs::read(&path).unwrap();
+        assert!(load_db_notes(workspaces.clone(), db_path.clone()).is_err());
+        assert!(save_note_db(
+            workspaces.clone(),
+            db_path.clone(),
+            note("one", "keep local", 1),
+            0
+        )
+        .is_err());
+        assert!(save_workspace_db(
+            workspaces,
+            db_path,
+            vec![note("one", "keep local", 1)],
+            vec![],
+            None
+        )
+        .is_err());
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+
     #[cfg(all(feature = "appstore", target_os = "macos"))]
     #[test]
     fn app_store_bookmarks_create_the_config_directory_and_follow_the_preferences() {
@@ -1631,7 +1558,8 @@ mod tests {
         let workspace = directory.join("workspace.sqlite");
         let checkpoint = directory.join("pending-local-restore.json");
         let target = directory.join("note.html");
-        std::fs::write(&workspace, "workspace sentinel").unwrap();
+        crate::test_support::write_legacy_workspace(&workspace);
+        let workspace_bytes = fs::read(&workspace).unwrap();
         std::fs::write(&checkpoint, "checkpoint sentinel").unwrap();
         let workspaces = Workspaces::default();
         workspaces.authorize(&workspace, false).unwrap();
@@ -1655,10 +1583,7 @@ mod tests {
             TextExportKind::Recovery
         )
         .is_err());
-        assert_eq!(
-            std::fs::read_to_string(&workspace).unwrap(),
-            "workspace sentinel"
-        );
+        assert_eq!(fs::read(&workspace).unwrap(), workspace_bytes);
         assert_eq!(
             std::fs::read_to_string(&checkpoint).unwrap(),
             "checkpoint sentinel"
@@ -1683,9 +1608,10 @@ mod tests {
         fs::create_dir(&directory).unwrap();
         let a = directory.join("a.sqlite");
         let b = directory.join("b.sqlite");
-        for path in [&a, &b] {
-            fs::write(path, "workspace sentinel").unwrap();
-        }
+        let originals = [&a, &b].map(|path| {
+            crate::test_support::write_legacy_workspace(path);
+            fs::read(path).unwrap()
+        });
         let workspaces = Workspaces::default();
         workspaces.authorize(&a, false).unwrap();
         workspaces.set_current(Some(&a)).unwrap();
@@ -1696,7 +1622,7 @@ mod tests {
             if disconnected {
                 workspaces.set_current(None).unwrap();
             }
-            for path in [&a, &b] {
+            for (path, original) in [&a, &b].into_iter().zip(&originals) {
                 for content in ["# Markdown export", "<!DOCTYPE html><p>HTML export</p>"] {
                     assert!(write_text_export(
                         path,
@@ -1716,7 +1642,7 @@ mod tests {
                 )
                 .is_err());
                 assert!(backup::export(path, backup, &directory, &workspaces).is_err());
-                assert_eq!(fs::read_to_string(path).unwrap(), "workspace sentinel");
+                assert_eq!(&fs::read(path).unwrap(), original);
             }
         }
         #[cfg(unix)]
@@ -1914,16 +1840,18 @@ mod tests {
         assert_eq!(loaded[0].content, "legacy body");
         let plain = rusqlite::Connection::open(&path).unwrap();
         assert_eq!(
-            workspace_schema_version(&plain).unwrap(),
-            WORKSPACE_SCHEMA_VERSION
+            crate::workspace::schema::version(&plain).unwrap(),
+            crate::workspace::schema::VERSION
         );
 
-        // Once recorded, the steps are skipped: a column they would add stays
-        // missing, proving later opens do not rerun them.
-        plain
-            .execute_batch("CREATE TABLE probe (id TEXT); DROP TABLE folders;")
-            .unwrap();
-        assert!(load_db_trash(workspaces.clone(), db_path.clone()).is_ok());
+        // A compatible newer workspace keeps its version.
+        plain.pragma_update(None, "user_version", 9).unwrap();
+        assert!(load_db_folders(workspaces.clone(), db_path.clone()).is_ok());
+        assert_eq!(crate::workspace::schema::version(&plain).unwrap(), 9);
+
+        // Missing tables in a versioned file are reported rather than rebuilt.
+        plain.execute_batch("DROP TABLE folders").unwrap();
+        assert!(load_db_trash(workspaces.clone(), db_path.clone()).is_err());
         let folders_exist: bool = plain
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'folders')",
@@ -1933,10 +1861,6 @@ mod tests {
             .unwrap();
         assert!(!folders_exist);
 
-        // A workspace written by a newer Scratchpad keeps its version.
-        plain.pragma_update(None, "user_version", 9).unwrap();
-        assert!(load_db_folders(workspaces.clone(), db_path.clone()).is_ok());
-        assert_eq!(workspace_schema_version(&plain).unwrap(), 9);
         drop(plain);
         std::fs::remove_file(path).unwrap();
     }
@@ -1948,7 +1872,7 @@ mod tests {
         let path = temporary_db_path("read-only-schema");
         let plain = rusqlite::Connection::open(&path).unwrap();
         // Current tables written before schema versions existed (version 0).
-        migrate_workspace_schema(&plain).unwrap();
+        crate::workspace::schema::migrate(&plain).unwrap();
         plain
             .execute(
                 "INSERT INTO notes (id, title, content, updatedAt, isTitleLocked)

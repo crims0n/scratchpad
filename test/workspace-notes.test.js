@@ -18,12 +18,16 @@ const WORKSPACE_NOTES = [
 ];
 
 let workspaceNotes = [];
+let rejectWorkspaceChoice = false;
 const workspaceWrites = [];
 
 const app = await bootApp({
   storage: { scratchpad_notes: LOCAL_NOTES },
   handlers: {
-    select_db_file: () => "/tmp/scratchpad-test-workspace.db",
+    select_db_file: () => {
+      if (rejectWorkspaceChoice) throw "Unsupported Scratchpad workspace format";
+      return "/tmp/scratchpad-test-workspace.db";
+    },
     load_db_notes: () => workspaceNotes,
     save_note_db: ({ note }) => {
       workspaceWrites.push(note);
@@ -65,6 +69,26 @@ test("editing in a workspace writes to the workspace, never to local storage", a
     LOCAL_NOTES,
     "the local collection still holds the local notes"
   );
+});
+
+test("rejecting a workspace choice keeps the current workspace active", async () => {
+  rejectWorkspaceChoice = true;
+  const start = app.invocations.length;
+  try {
+    app.click("db-connect-btn");
+    await app.settle();
+  } finally {
+    rejectWorkspaceChoice = false;
+  }
+
+  assert.equal(document.getElementById("workspace-menu-value").textContent, "scratchpad-test-workspace.db");
+  assert.deepEqual(app.sidebarTitles(), ["Workspace note"]);
+  assert.match(document.getElementById("save-status").textContent, /Unsupported Scratchpad workspace format/);
+  const selection = app.invocations.findIndex(({ command }, index) =>
+    index >= start && command === "select_db_file");
+  assert.ok(selection >= start);
+  assert.equal(app.invocations.slice(selection + 1).some(({ command }) =>
+    ["load_db_notes", "save_workspace_db", "set_last_workspace"].includes(command)), false);
 });
 
 test("disconnecting returns the local collection", async () => {

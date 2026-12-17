@@ -345,7 +345,8 @@ mod tests {
         let dir = directory();
         fs::create_dir_all(&dir).unwrap();
         let workspace = dir.join("workspace.db");
-        fs::write(&workspace, "original database").unwrap();
+        crate::test_support::write_legacy_workspace(&workspace);
+        let original = fs::read(&workspace).unwrap();
         fs::write(dir.join(JOURNAL), "original checkpoint").unwrap();
         let workspaces = crate::workspace::Workspaces::default();
         workspaces.authorize(&workspace, false).unwrap();
@@ -353,7 +354,7 @@ mod tests {
         assert!(ensure_export_destination(&dir.join("./workspace.db"), &dir, &workspaces).is_err());
         assert!(ensure_export_destination(&dir.join(JOURNAL), &dir, &workspaces).is_err());
         assert!(ensure_export_destination(&dir.join("backup.json"), &dir, &workspaces).is_ok());
-        assert_eq!(fs::read_to_string(workspace).unwrap(), "original database");
+        assert_eq!(fs::read(workspace).unwrap(), original);
         assert_eq!(
             fs::read_to_string(dir.join(JOURNAL)).unwrap(),
             "original checkpoint"
