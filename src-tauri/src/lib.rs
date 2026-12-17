@@ -145,6 +145,7 @@ fn preferences_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
 #[tauri::command]
 fn load_workspace_preference(
     app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     workspaces: tauri::State<'_, Workspaces>,
     legacy_path: Option<String>,
     legacy_storage_unavailable: Option<bool>,
@@ -159,6 +160,7 @@ fn load_workspace_preference(
     };
     let saved = load_workspace_preference_from(&preferences_path(&app)?, legacy_path, |path| {
         rfd::MessageDialog::new()
+            .set_parent(&window)
             .set_title("Reopen previous workspace?")
             .set_description(format!("Scratchpad found this workspace in its previous settings:\n\n{}\n\nReopen it and remember this choice?", path.display()))
             .set_buttons(rfd::MessageButtons::YesNo)
@@ -624,7 +626,7 @@ struct ImportedFile {
 }
 
 #[tauri::command]
-fn import_file_native() -> Result<Option<ImportedFile>, String> {
+fn import_file_native(window: tauri::WebviewWindow) -> Result<Option<ImportedFile>, String> {
     let file_path = rfd::FileDialog::new().pick_file();
 
     if let Some(path) = file_path {
@@ -651,6 +653,7 @@ fn import_file_native() -> Result<Option<ImportedFile>, String> {
             }
             Err(file_import::ReadTextError::NotText) => {
                 rfd::MessageDialog::new()
+                    .set_parent(&window)
                     .set_title("Unsupported File Format")
                     .set_description(format!(
                         "The file \"{}\" could not be opened because it is not a valid text file.\n\nOnly text-encoded files (Markdown, source code, config files, plain text) can be imported into Scratchpad.",
@@ -669,12 +672,16 @@ fn import_file_native() -> Result<Option<ImportedFile>, String> {
 
 // Database commands
 #[tauri::command]
-fn select_db_file(workspaces: tauri::State<'_, Workspaces>) -> Result<Option<String>, String> {
+fn select_db_file(
+    window: tauri::WebviewWindow,
+    workspaces: tauri::State<'_, Workspaces>,
+) -> Result<Option<String>, String> {
     const OPEN_EXISTING: &str = "Open Existing Workspace";
     const CREATE_NEW: &str = "Create New Workspace";
     const CANCEL: &str = "Cancel";
 
     let choice = rfd::MessageDialog::new()
+        .set_parent(&window)
         .set_title("Choose a Scratchpad Workspace")
         .set_description("Open an existing Scratchpad workspace, or create a new one.")
         .set_buttons(rfd::MessageButtons::YesNoCancelCustom(
@@ -973,8 +980,12 @@ fn save_workspace_db(
 }
 
 #[tauri::command]
-fn show_alert_dialog(title: String, message: String) {
+fn show_alert_dialog(window: tauri::WebviewWindow, title: String, message: String) {
     rfd::MessageDialog::new()
+        // Every message dialog has a window parent: on macOS an unparented rfd
+        // dialog is a blocking system notification that stalls AppKit's run
+        // loop, while a parent selects NSAlert (see macos_quit::timeout).
+        .set_parent(&window)
         .set_title(&title)
         .set_description(&message)
         .set_buttons(rfd::MessageButtons::Ok)
