@@ -26,7 +26,7 @@ import { ACTIVE_TEXT_PROPERTIES, DERIVED_THEME_PROPERTIES, deriveThemeSurfaceCol
 import { createCssColorResolver, createOpaqueColorParser, isColorDark } from "./css-color.js";
 import { PRESET_THEMES } from "./preset-themes.js";
 import { compareNoteText, emptyNoteComparison } from "./note-compare.js";
-import { findTextMatches, MAX_FIND_MATCHES } from "./find.js";
+import { findTextMatches, MAX_FIND_MATCHES, replaceFindMatches } from "./find.js";
 import { getCursorPosition } from "./editor-position.js";
 import { handleEditorTab } from "./editor-indent.js";
 import { handleMarkdownAutocomplete } from "./editor-autocomplete.js";
@@ -4168,7 +4168,7 @@ function runFind({ preserveActive = false, selectActive = true } = {}) {
   const previousActiveIndex = activeMatchIndex;
   findInput.classList.remove("invalid-regex");
 
-  const result = findTextMatches(primaryEditor.value, query, getFindOptions());
+  const result = findTextMatches(primaryEditor.value, query, { ...getFindOptions(), includeRegexMatches: true });
   findMatches = result.matches;
   findMatchesTruncated = result.truncated;
   hasInvalidFindPattern = result.invalidPattern;
@@ -4262,20 +4262,10 @@ function replaceOne() {
   flushPendingFind();
   if (findMatches.length === 0 || activeMatchIndex < 0) return;
   const match = findMatches[activeMatchIndex];
-  const replaceText = replaceInput.value;
   const text = primaryEditor.value;
-  
-  let replacement = replaceText;
-  if (isRegexMode) {
-    try {
-      const regex = new RegExp(findInput.value, isMatchCaseMode ? "" : "i");
-      replacement = match.text.replace(regex, replaceText);
-    } catch (e) {}
-  }
-  
-  const newContent = text.substring(0, match.start) + replacement + text.substring(match.end);
+  const newContent = replaceFindMatches(text, [match], replaceInput.value);
   const targetIndex = activeMatchIndex;
-  const selectionAfterReplacement = match.start + replacement.length;
+  const selectionAfterReplacement = newContent.length - (text.length - match.end);
   applyFindReplacement({
     value: newContent,
     selectionStart: selectionAfterReplacement,
@@ -4292,30 +4282,8 @@ function replaceOne() {
 function replaceAll() {
   flushPendingFind();
   if (findMatches.length === 0) return;
-  const query = findInput.value;
-  const replaceText = replaceInput.value;
-  const text = primaryEditor.value;
   const totalMatches = findMatches.length;
-  
-  let newContent = text;
-  let replacementRegex = null;
-  if (isRegexMode) {
-    try {
-      replacementRegex = new RegExp(query, isMatchCaseMode ? "" : "i");
-    } catch (e) {
-      return;
-    }
-  }
-
-  for (let index = findMatches.length - 1; index >= 0; index -= 1) {
-    const match = findMatches[index];
-    const replacement = replacementRegex
-      ? match.text.replace(replacementRegex, replaceText)
-      : replaceText;
-    newContent = newContent.substring(0, match.start) +
-      replacement +
-      newContent.substring(match.end);
-  }
+  const newContent = replaceFindMatches(primaryEditor.value, findMatches, replaceInput.value);
 
   applyFindReplacement({
     value: newContent,

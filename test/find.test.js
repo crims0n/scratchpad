@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { findTextMatches, MAX_FIND_MATCHES } from "../src/find.js";
+import { findTextMatches, MAX_FIND_MATCHES, replaceFindMatches } from "../src/find.js";
 
 test("plain-text find is case-insensitive and includes line context", () => {
   const { matches, invalidPattern } = findTextMatches(
@@ -139,4 +139,23 @@ test("searches stop at the match limit and say they were truncated", () => {
   // Rejected exact-match candidates do not use up the limit.
   const exact = findTextMatches("ab ab a a", "a", { exactMatch: true, maxMatches: 2 });
   assert.deepEqual([exact.matches.map(match => match.start), exact.truncated], [[6, 8], false]);
+});
+
+test("regex replacement expands native substitution tokens using the original text", () => {
+  const text = "before=abc after";
+  const regex = /(?<==)(?<first>a)(b)?c/gi;
+  const replacement = "[$$|$&|$1|$2|$<first>|$`|$']";
+  const { matches } = findTextMatches(text, regex.source, { useRegex: true, includeRegexMatches: true });
+  assert.equal(replaceFindMatches(text, matches, replacement), text.replace(regex, replacement));
+  const literal = findTextMatches(text, "abc");
+  assert.equal(replaceFindMatches(text, literal.matches, "$&"), "before=$& after");
+});
+
+test("replacement uses only accepted, nonempty matches up to the Find limit", () => {
+  const text = "_cat / Cat / cat / cat";
+  const { matches, truncated } = findTextMatches(text, "(?=/)|(?<word>cat)", {
+    useRegex: true, exactMatch: true, includeRegexMatches: true, maxMatches: 2
+  });
+  assert.equal(truncated, true);
+  assert.equal(replaceFindMatches(text, matches, "$<word>!"), "_cat / Cat! / cat! / cat");
 });
