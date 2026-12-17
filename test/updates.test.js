@@ -98,6 +98,28 @@ test("opt-out discards a background result and cancels subsequent checks", async
   assert.equal(app.count(), 1);
 });
 
+test("a manual check restores checking status when it joins a background check after opt-out", async () => {
+  let resolve;
+  const app = await setup({
+    preferences: { automatic: true },
+    fetch: () => new Promise(done => { resolve = done; })
+  });
+  await app.advance(UPDATE_LAUNCH_DELAY_MS);
+  assert.equal(app.checker.snapshot().status, "checking");
+  app.checker.setAutomatic(false);
+  assert.equal(app.checker.snapshot().status, "idle");
+
+  const manual = app.checker.check();
+  assert.equal(app.checker.snapshot().status, "checking");
+  assert.equal(app.count(), 1);
+  resolve(release);
+  await manual;
+  assert.equal(app.checker.snapshot().status, "available");
+  assert.equal(app.checker.snapshot().automatic, false);
+  assert.equal(app.timers.size, 0);
+  app.checker.dispose();
+});
+
 test("offline attempts are throttled, and manual retry distinguishes current from failure", async () => {
   let offline = true;
   const app = await setup({ preferences: { automatic: true }, fetch: async () => {

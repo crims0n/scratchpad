@@ -64,7 +64,11 @@ export function createUpdateChecker({ invoke, storage, onChange = () => {}, now 
   function check(manual = true) {
     if (disposed || unavailable() || (!manual && !state.automatic)) return Promise.resolve();
     manualRequested ||= manual;
-    if (pending) { emit(); return pending; }
+    if (pending) {
+      if (manual) state.status = "checking";
+      emit();
+      return pending;
+    }
     clearTimer(timer);
     timer = null;
     const requestGeneration = generation;
