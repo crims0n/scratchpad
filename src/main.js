@@ -329,6 +329,8 @@ let contextMenuNoteId = null;
 let contextMenuFolderId = null;
 let editingFolderId = null;
 let isCreatingFolder = false;
+let cancelSidebarDrag = null;
+let sidebarRefreshPending = false;
 const collapsedFolderIds = new Set();
 let isMatchCaseMode = false;
 let isExactMatchMode = false;
@@ -365,6 +367,7 @@ function releaseOnPageExit(release) {
 
 function releasePageListeners() {
   pageExited = true;
+  cancelSidebarDrag?.();
   for (const release of pageExitReleases) {
     try { release(); } catch (error) { console.error("Failed to release a listener", error); }
   }
@@ -1009,6 +1012,44 @@ function clearEmptyCollectionUi() {
 const getNoteFormat = createNoteFormatDetector();
 const FORMAT_NAMES = { MD: "Markdown", TXT: "Plain Text" };
 
+function trackSidebarDrag(pointerId, { move, drop, cleanup }) {
+  function finish(dropped) {
+    window.removeEventListener("pointermove", onPointerMove);
+    window.removeEventListener("pointerup", onPointerUp);
+    window.removeEventListener("pointercancel", onPointerCancel);
+    window.removeEventListener("blur", onBlur);
+    cancelSidebarDrag = null;
+    cleanup(dropped);
+  }
+
+  function onPointerMove(event) {
+    if (event.pointerId === pointerId) move(event);
+  }
+
+  function onPointerUp(event) {
+    if (event.pointerId !== pointerId) return;
+    finish(true);
+    drop();
+    // Let the click from this pointer sequence reach the original row first.
+    if (sidebarRefreshPending) setTimeout(flushSidebarRefresh, 0);
+  }
+
+  function onPointerCancel(event) {
+    if (event.pointerId === pointerId) onBlur();
+  }
+
+  function onBlur() {
+    finish(false);
+    flushSidebarRefresh();
+  }
+
+  cancelSidebarDrag = () => finish(false);
+  window.addEventListener("pointermove", onPointerMove);
+  window.addEventListener("pointerup", onPointerUp);
+  window.addEventListener("pointercancel", onPointerCancel);
+  window.addEventListener("blur", onBlur);
+}
+
 function createNoteListItem(note) {
     const item = document.createElement("li");
     item.className = `note-item ${note.id === activeNoteId ? "active" : ""} ${isNotePinned(note) ? "pinned" : ""}`;
@@ -1086,7 +1127,7 @@ function createNoteListItem(note) {
 
     // Pointer-based drag and drop for rock-solid reordering in desktop webviews
     item.addEventListener("pointerdown", (e) => {
-      if (isCollectionMutationBlocked()) return;
+      if (isCollectionMutationBlocked() || cancelSidebarDrag) return;
       if (e.button !== 0 || e.target.closest("button")) return;
       
       const pointerId = e.pointerId;
@@ -1192,37 +1233,23 @@ function createNoteListItem(note) {
         }
       }
 
-      function cleanupPointerDrag() {
+      function cleanupPointerDrag(dropped) {
         try {
           item.releasePointerCapture(pointerId);
         } catch (err) {}
 
-        window.removeEventListener("pointermove", onPointerMove);
-        window.removeEventListener("pointerup", onPointerUp);
-        window.removeEventListener("pointercancel", onPointerCancel);
-
-        if (dragAvatar) {
-          dragAvatar.remove();
-          dragAvatar = null;
-        }
-
+        dragAvatar?.remove();
         splitDropOverlay.style.display = "none";
-
-        document.querySelectorAll(".note-item").forEach(el => {
-          el.classList.remove("drag-over-top", "drag-over-bottom", "dragging");
-        });
-        document.querySelectorAll(".note-folder-header").forEach(el => {
-          el.classList.remove("drag-over-folder");
-        });
-      }
-
-      function onPointerCancel() {
-        cleanupPointerDrag();
-        isItemDragged = false;
+        item.classList.remove("dragging");
+        setDropHighlight(null);
+        if (dropped && isItemDragged) {
+          setTimeout(() => { isItemDragged = false; }, 0);
+        } else {
+          isItemDragged = false;
+        }
       }
 
       function onPointerUp() {
-        cleanupPointerDrag();
         if (isCollectionMutationBlocked()) return;
 
         if (hasDragged && isOverSplitDropZone) {
@@ -1260,9 +1287,7 @@ function createNoteListItem(note) {
         }
       }
 
-      window.addEventListener("pointermove", onPointerMove);
-      window.addEventListener("pointerup", onPointerUp);
-      window.addEventListener("pointercancel", onPointerCancel);
+      trackSidebarDrag(pointerId, { move: onPointerMove, drop: onPointerUp, cleanup: cleanupPointerDrag });
     });
     
     item.querySelector(".note-item-pin").addEventListener("click", (e) => {
@@ -1444,7 +1469,7 @@ function moveNoteToFolder(noteId, folderId) {
 
 function attachFolderDrag(header, folder) {
   header.addEventListener("pointerdown", (event) => {
-    if (isCollectionMutationBlocked()) return;
+    if (isCollectionMutationBlocked() || cancelSidebarDrag) return;
     if (event.button !== 0 || event.target.closest("input")) return;
     const pointerId = event.pointerId;
     const startX = event.clientX;
@@ -1483,26 +1508,21 @@ function attachFolderDrag(header, folder) {
       }
     }
 
-    function cleanupPointerDrag() {
+    function cleanupPointerDrag(dropped) {
       if (hasPointerCapture) {
         try { header.releasePointerCapture(pointerId); } catch (error) {}
       }
-      window.removeEventListener("pointermove", onPointerMove);
-      window.removeEventListener("pointerup", onPointerUp);
-      window.removeEventListener("pointercancel", onPointerCancel);
       avatar?.remove();
-      avatar = null;
       header.classList.remove("dragging");
-      setTimeout(() => delete header.dataset.justDragged, 0);
-      document.querySelectorAll(".note-folder-header").forEach((element) => element.classList.remove("drag-over-folder"));
-    }
-
-    function onPointerCancel() {
-      cleanupPointerDrag();
+      targetHeader?.classList.remove("drag-over-folder");
+      if (dropped && hasDragged) {
+        setTimeout(() => delete header.dataset.justDragged, 0);
+      } else {
+        delete header.dataset.justDragged;
+      }
     }
 
     function onPointerUp() {
-      cleanupPointerDrag();
       if (isCollectionMutationBlocked()) return;
       if (!hasDragged || !targetHeader) return;
       const fromIndex = folders.findIndex((candidate) => candidate.id === folder.id);
@@ -1519,9 +1539,7 @@ function attachFolderDrag(header, folder) {
       showNotification("Folders reordered");
     }
 
-    window.addEventListener("pointermove", onPointerMove);
-    window.addEventListener("pointerup", onPointerUp);
-    window.addEventListener("pointercancel", onPointerCancel);
+    trackSidebarDrag(pointerId, { move: onPointerMove, drop: onPointerUp, cleanup: cleanupPointerDrag });
   });
 }
 
@@ -1566,7 +1584,20 @@ function renderNoteSection({ id, name, sectionNotes, folder = null, acceptNotes 
   noteList.appendChild(section);
 }
 
+function requestSidebarRefresh() {
+  sidebarRefreshPending = true;
+  flushSidebarRefresh();
+}
+
+function flushSidebarRefresh() {
+  if (!sidebarRefreshPending || pageExited || isCreatingFolder || editingFolderId !== null || cancelSidebarDrag) return;
+  renderNoteList(searchInput.value);
+}
+
 function renderNoteList(filter = "") {
+  // Explicit changes that rebuild the list invalidate any existing drag targets.
+  cancelSidebarDrag?.();
+  sidebarRefreshPending = false;
   // Any render uses the search text as it is now, so a pending debounced one
   // has nothing left to do.
   clearTimeout(sidebarSearchTimer);
@@ -1924,9 +1955,7 @@ function handleEditorInput() {
   triggerSavingState();
 
   // Save notes locally
-  scheduleNoteSave(activeNote.id, () => {
-    renderNoteList(searchInput.value);
-  });
+  scheduleNoteSave(activeNote.id, requestSidebarRefresh);
 
   // Live markdown compilation
   clearTimeout(primaryPreviewDebounceTimer);
@@ -1953,7 +1982,7 @@ function handleTitleInput() {
   triggerSavingState();
   
   scheduleNoteSave(activeNote.id, () => {
-    renderNoteList(searchInput.value);
+    requestSidebarRefresh();
     populateSecondaryNoteSelect();
   });
 }
@@ -3032,12 +3061,12 @@ function attachEventListeners() {
     clearTimeout(sidebarSearchTimer);
     sidebarSearchTimer = null;
     if (!e.target.value.trim()) {
-      renderNoteList(e.target.value);
+      requestSidebarRefresh();
       return;
     }
     sidebarSearchTimer = setTimeout(() => {
       sidebarSearchTimer = null;
-      renderNoteList(searchInput.value);
+      requestSidebarRefresh();
     }, SIDEBAR_SEARCH_DEBOUNCE_MS);
   });
 
@@ -5214,9 +5243,7 @@ function handleSecondaryEditorInput() {
 
   triggerSavingState();
 
-  scheduleNoteSave(note.id, () => {
-    renderNoteList(searchInput.value);
-  });
+  scheduleNoteSave(note.id, requestSidebarRefresh);
 
   clearTimeout(secondaryPreviewDebounceTimer);
   secondaryPreviewDebounceTimer = setTimeout(() => {
@@ -5240,7 +5267,7 @@ function handleSecondaryTitleInput() {
   triggerSavingState();
 
   scheduleNoteSave(note.id, () => {
-    renderNoteList(searchInput.value);
+    requestSidebarRefresh();
     populateSecondaryNoteSelect();
   });
 }
