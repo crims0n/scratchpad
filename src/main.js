@@ -1845,7 +1845,7 @@ async function registerCloseHandler() {
         }
         nativeQuitRequestId = id;
         nativeQuitTransition = transition;
-        let approved = false, offerDiscard = false, declineAccepted = true;
+        let approved = false, offerDiscard = false, declineAccepted = false;
         try {
           await dbSaveQueue;
           if (nativeQuitRequestId !== id) return;
