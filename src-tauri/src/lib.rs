@@ -996,14 +996,17 @@ fn handle_macos_menu_event<R: Runtime>(app: &AppHandle<R>, event: tauri::menu::M
     }
 }
 
-fn is_main_navigation_allowed(url: &tauri::Url) -> bool {
+// The packaged frontend's origin on each platform. Credentials or an explicit
+// port mean a different origin, never the app. Every window guard checks this
+// first and then narrows to its own pages.
+pub(crate) fn is_local_app_origin(url: &tauri::Url) -> bool {
     let local = (url.scheme() == "tauri" && url.host_str() == Some("localhost"))
         || (matches!(url.scheme(), "http" | "https") && url.host_str() == Some("tauri.localhost"));
-    local
-        && url.username().is_empty()
-        && url.password().is_none()
-        && url.port().is_none()
-        && matches!(url.path(), "" | "/" | "/index.html")
+    local && url.username().is_empty() && url.password().is_none() && url.port().is_none()
+}
+
+fn is_main_navigation_allowed(url: &tauri::Url) -> bool {
+    is_local_app_origin(url) && matches!(url.path(), "" | "/" | "/index.html")
 }
 
 #[tauri::command]
@@ -1078,6 +1081,14 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             // The frontend destroys main only after pending saves succeed.
             // A print preview must not keep an editor-less process alive;
             // CloseRequested is too early because saving can cancel a close.
+            if window.label() == note_print::PRINT_WINDOW
+                && matches!(event, tauri::WindowEvent::Destroyed)
+            {
+                // Registered app-wide so no window can be destroyed before
+                // this handler exists; a per-window handler attaches too late.
+                note_print::print_window_destroyed(window.app_handle());
+                return;
+            }
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
                 #[cfg(target_os = "macos")]
                 if macos_quit::main_window_destroyed(window.app_handle()) {
@@ -1109,7 +1120,7 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
                         is_main_navigation_allowed(url)
                     } else {
                         // The print window has its own, narrower page guard.
-                        webview.label() == "note-print"
+                        webview.label() == note_print::PRINT_WINDOW
                     }
                 })
                 .build(),
