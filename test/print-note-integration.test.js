@@ -73,14 +73,16 @@ test("Cmd/Ctrl+P prints notes, but is suppressed behind an app modal", async () 
     await app.settle();
     assert.equal(jobs.length, count + 1);
   }
-  app.click("help-btn");
   const count = jobs.length;
-  const event = new window.KeyboardEvent("keydown", { key: "p", ctrlKey: true, bubbles: true, cancelable: true });
-  document.dispatchEvent(event);
-  await app.settle();
-  assert.equal(event.defaultPrevented, true);
-  assert.equal(jobs.length, count);
-  app.click("close-help-btn");
+  for (const [open, close] of [["help-btn", "close-help-btn"], ["trash-btn", "close-trash-btn"]]) {
+    app.click(open);
+    const event = new window.KeyboardEvent("keydown", { key: "p", ctrlKey: true, bubbles: true, cancelable: true });
+    document.activeElement.dispatchEvent(event);
+    await app.settle();
+    assert.equal(event.defaultPrevented, true);
+    assert.equal(jobs.length, count);
+    app.click(close);
+  }
 });
 
 test("printing is single-flight, snapshots do not change during preparation, and errors allow retry", async () => {
