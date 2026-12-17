@@ -81,3 +81,44 @@ test("Replace and Replace All preserve offsets and use one undoable editor trans
     "İstanbul trip. reserve a hotel, then reserve a flight."
   );
 });
+
+test("regex replacement uses the selected match's captures and document context", async () => {
+  const original = "x, id=23; id=45; x";
+  const app = await bootApp({ instance: 2, storage: { scratchpad_notes: [{
+    id: "note", title: "IDs", content: original, updatedAt: 1, isTitleLocked: true
+  }] } });
+  const { document, Event, KeyboardEvent } = app.dom.window;
+  const editor = getAppElement("editor");
+  document.dispatchEvent(new KeyboardEvent("keydown", { key: "f", ctrlKey: true, bubbles: true }));
+  app.click("find-toggle-replace");
+  app.click("find-regex-toggle");
+  const findInput = document.getElementById("find-input");
+  const replaceInput = document.getElementById("replace-input");
+  const find = pattern => {
+    findInput.value = pattern;
+    findInput.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+
+  find("(?<=id=)(?<number>\\d+)(?=;)");
+  findInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  assert.equal(document.getElementById("find-count").textContent, "2 of 2");
+  replaceInput.value = "[$<number>]";
+  replaceInput.focus();
+  app.click("replace-one-btn");
+  assert.equal(editor.value, "x, id=23; id=[45]; x");
+  assert.equal(document.activeElement, replaceInput);
+  assert.equal(editor.undo(), true);
+  assert.equal(editor.value, original);
+
+  // Replace All flushes the pending search. Each anchor alternative has
+  // different captures even though the matches both contain the same text.
+  find("^(x)|(x)$");
+  replaceInput.value = "$1[$2]";
+  app.click("replace-all-btn");
+  assert.equal(editor.value, "x[], id=23; id=45; [x]");
+  assert.equal(editor.undo(), true);
+  assert.equal(editor.value, original);
+  assert.equal(editor.redo(), true);
+  await app.settle(450);
+  assert.equal(app.read("scratchpad_notes")[0].content, "x[], id=23; id=45; [x]");
+});

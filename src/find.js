@@ -75,7 +75,8 @@ export const MAX_FIND_MATCHES = 10_000;
 export function findTextMatches(
   text,
   query,
-  { useRegex = false, matchCase = false, exactMatch = false, maxMatches = MAX_FIND_MATCHES } = {}
+  { useRegex = false, matchCase = false, exactMatch = false, maxMatches = MAX_FIND_MATCHES,
+    includeRegexMatches = false } = {}
 ) {
   if (!query) return { matches: [], invalidPattern: false, truncated: false };
   const limit = Math.max(0, maxMatches);
@@ -113,7 +114,8 @@ export function findTextMatches(
       if (!collect({
         start: match.index,
         end: match.index + match[0].length,
-        text: match[0]
+        text: match[0],
+        ...(includeRegexMatches ? { regexMatch: match } : {})
       })) break;
     }
   } else {
@@ -136,4 +138,25 @@ export function findTextMatches(
     invalidPattern: false,
     truncated
   };
+}
+
+export function replaceFindMatches(text, matches, replacement) {
+  if (matches[0]?.regexMatch) {
+    // Let native replacement expand captures and substitution tokens using
+    // the exact results Find accepted on the original document.
+    const matcher = /(?:)/g;
+    let index = 0;
+    matcher.exec = () => matches[index++]?.regexMatch ?? null;
+    return text.replace(matcher, replacement);
+  }
+
+  // Literal Find inserts the replacement verbatim.
+  const parts = [];
+  let start = 0;
+  for (const match of matches) {
+    parts.push(text.slice(start, match.start), replacement);
+    start = match.end;
+  }
+  parts.push(text.slice(start));
+  return parts.join("");
 }
