@@ -25,7 +25,7 @@ dirs = "7"
 dunce = "1.0.5"
 getrandom = "0.4"
 hmac = "0.13"
-reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls"], optional = true }
 semver = "1"
 rmcp = { version = "3.2", default-features = false, features = ["server", "macros", "schemars", "transport-io"] }
 schemars = "1"
@@ -44,12 +44,18 @@ uuid = { version = "1", features = ["v4"] }
 [features]
 # Mac App Store build flavor. Off by default: released Developer ID, Windows,
 # and Linux packages never enable it. CI lints and tests both configurations.
+#
+# The App Store delivers updates, so that flavor must leave out the update
+# check and its HTTP client: build it with
+# `--no-default-features --features appstore`. lib.rs refuses to compile both.
+default = ["updates"]
+updates = ["dep:reqwest"]
 appstore = ["dep:block2", "dep:objc2-foundation"]
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6.4"
 block2 = { version = "0.6", optional = true }
-objc2-foundation = { version = "0.3", optional = true, default-features = false, features = ["std", "block2", "NSArray", "NSData", "NSError", "NSFileCoordinator", "NSFilePresenter", "NSOperation", "NSObject", "NSString", "NSURL"] }
+objc2-foundation = { version = "0.3", optional = true, default-features = false, features = ["std", "block2", "NSArray", "NSData", "NSError", "NSFileCoordinator", "NSFileManager", "NSFilePresenter", "NSOperation", "NSObject", "NSPathUtilities", "NSString", "NSURL"] }
 dispatch2 = "0.3.1"
 
 [dev-dependencies]

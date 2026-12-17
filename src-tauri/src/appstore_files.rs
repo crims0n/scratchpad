@@ -2,24 +2,20 @@
 
 use block2::RcBlock;
 use objc2::rc::{autoreleasepool, Retained};
-use objc2::runtime::{AnyObject, Bool, NSObject, NSObjectProtocol, ProtocolObject};
-use objc2::{class, define_class, msg_send, AnyThread, DefinedClass};
+use objc2::runtime::{Bool, NSObject, NSObjectProtocol, ProtocolObject};
+use objc2::{define_class, msg_send, AnyThread, DefinedClass};
 use objc2_foundation::{
-    NSData, NSError, NSFileCoordinator, NSFileCoordinatorWritingOptions, NSFilePresenter,
-    NSOperationQueue, NSString, NSURLBookmarkCreationOptions, NSURLBookmarkResolutionOptions,
-    NSURL,
+    NSData, NSError, NSFileCoordinator, NSFileCoordinatorWritingOptions, NSFileManager,
+    NSFilePresenter, NSOperationQueue, NSSearchPathDirectory, NSSearchPathDomainMask, NSString,
+    NSURLBookmarkCreationOptions, NSURLBookmarkResolutionOptions, NSURL,
 };
 use std::collections::HashSet;
-use std::ffi::{c_char, CStr, CString};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 use std::sync::Mutex;
 
-use crate::workspace::SQLITE_SIDECAR_SUFFIXES;
-
-const ITEM_REPLACEMENT_DIRECTORY: usize = 99;
-const USER_DOMAIN_MASK: usize = 1;
+use crate::workspace::{SQLITE_SIDECAR_SUFFIXES, WORKSPACE_EXTENSIONS};
 
 // App Sandbox grants only the file the user chose, so its folder cannot hold a
 // staging file. Foundation creates this unique directory on the destination's
@@ -27,41 +23,21 @@ const USER_DOMAIN_MASK: usize = 1;
 pub(crate) fn item_replacement_directory(destination: &Path) -> Result<PathBuf, String> {
     const UNAVAILABLE: &str = "Could not prepare a temporary export location";
     let parent = destination.parent().ok_or("Export path has no parent")?;
-    let parent = CString::new(parent.to_str().ok_or(UNAVAILABLE)?).map_err(|_| UNAVAILABLE)?;
+    let parent = parent.to_str().ok_or(UNAVAILABLE)?;
     autoreleasepool(|_| {
-        // SAFETY: these are documented Foundation class and instance methods.
-        // Each returned object is autoreleased and is only used inside this
-        // pool, and every result is checked for nil before it is used.
-        unsafe {
-            let parent: *mut AnyObject =
-                msg_send![class!(NSString), stringWithUTF8String: parent.as_ptr()];
-            if parent.is_null() {
-                return Err(UNAVAILABLE.to_string());
-            }
-            let parent: *mut AnyObject =
-                msg_send![class!(NSURL), fileURLWithPath: parent, isDirectory: Bool::YES];
-            let manager: *mut AnyObject = msg_send![class!(NSFileManager), defaultManager];
-            let directory: *mut AnyObject = msg_send![
-                manager,
-                URLForDirectory: ITEM_REPLACEMENT_DIRECTORY,
-                inDomain: USER_DOMAIN_MASK,
-                appropriateForURL: parent,
-                create: Bool::YES,
-                error: std::ptr::null_mut::<*mut AnyObject>()
-            ];
-            if directory.is_null() {
-                return Err(UNAVAILABLE.to_string());
-            }
-            let path: *mut AnyObject = msg_send![directory, path];
-            let path: *const c_char = msg_send![path, UTF8String];
-            if path.is_null() {
-                return Err(UNAVAILABLE.to_string());
-            }
-            CStr::from_ptr(path)
-                .to_str()
-                .map(PathBuf::from)
-                .map_err(|_| UNAVAILABLE.to_string())
-        }
+        let parent = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(parent), true);
+        let directory = NSFileManager::defaultManager()
+            .URLForDirectory_inDomain_appropriateForURL_create_error(
+                NSSearchPathDirectory::ItemReplacementDirectory,
+                NSSearchPathDomainMask::UserDomainMask,
+                Some(&parent),
+                true,
+            )
+            .map_err(|error| format!("{UNAVAILABLE}: {}", error.localizedDescription()))?;
+        directory
+            .path()
+            .map(|path| PathBuf::from(path.to_string()))
+            .ok_or_else(|| UNAVAILABLE.to_string())
     })
 }
 
@@ -107,6 +83,21 @@ static PRESENTED_DATABASES: Mutex<Option<HashSet<PathBuf>>> = Mutex::new(None);
 // registered, and each database registers only once.
 pub(crate) fn allow_sqlite_sidecars(database: &Path) -> Result<(), String> {
     const UNAVAILABLE: &str = "Could not prepare workspace access";
+    let supported = database
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            WORKSPACE_EXTENSIONS
+                .iter()
+                .any(|supported| extension.eq_ignore_ascii_case(supported))
+        });
+    if !supported {
+        // The sandbox would refuse the sidecars with no useful explanation.
+        return Err(format!(
+            "Workspaces in the App Store version must end in .{}",
+            WORKSPACE_EXTENSIONS.join(", .")
+        ));
+    }
     let path = database.to_str().ok_or(UNAVAILABLE)?;
     let mut presented = PRESENTED_DATABASES
         .lock()
@@ -247,6 +238,16 @@ mod tests {
     fn restore_bookmark_with_a_file_size_limit() {
         let bookmark = std::env::var_os("SCRATCHPAD_TEST_BOOKMARK").unwrap();
         assert!(restore_workspace_bookmark(Path::new(&bookmark)).is_some());
+    }
+
+    #[test]
+    fn replacement_directories_are_created_on_the_destination_volume() {
+        let directory = crate::test_support::TestDirectory::new("replacement-directory");
+        let destination = directory.join("export.txt");
+        let staging = item_replacement_directory(&destination).unwrap();
+        assert!(staging.is_dir());
+        assert_ne!(staging, *directory);
+        fs::remove_dir_all(staging).unwrap();
     }
 
     #[test]

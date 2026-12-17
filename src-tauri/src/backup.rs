@@ -19,16 +19,39 @@ fn private_directory(directory: &Path) -> Result<(), String> {
     Ok(())
 }
 
+// Checks only the envelope. Each record is skipped while parsing, so a large
+// backup is never held a second time as a JSON tree.
+#[derive(serde::Deserialize)]
+struct BackupEnvelope {
+    #[serde(rename = "schemaVersion")]
+    schema_version: u64,
+    kind: String,
+    #[serde(rename = "collection")]
+    _collection: CollectionShape,
+}
+
+#[derive(serde::Deserialize)]
+struct CollectionShape {
+    #[serde(rename = "notes")]
+    _notes: Vec<serde::de::IgnoredAny>,
+    #[serde(rename = "folders")]
+    _folders: Vec<serde::de::IgnoredAny>,
+    #[serde(rename = "trash")]
+    _trash: Vec<serde::de::IgnoredAny>,
+}
+
 fn validate_backup(content: &str) -> Result<(), String> {
-    let value: serde_json::Value =
-        serde_json::from_str(content).map_err(|error| error.to_string())?;
-    if value["schemaVersion"] != 1
-        || value["kind"] != "scratchpad-collection-backup"
-        || !value["collection"]["notes"].is_array()
-        || !value["collection"]["folders"].is_array()
-        || !value["collection"]["trash"].is_array()
-    {
-        return Err("Not a supported collection backup".into());
+    const UNSUPPORTED: &str = "Not a supported collection backup";
+    let backup: BackupEnvelope = serde_json::from_str(content).map_err(|error| {
+        // Valid JSON of the wrong shape is a different file, not damage.
+        if error.is_data() {
+            UNSUPPORTED.to_string()
+        } else {
+            error.to_string()
+        }
+    })?;
+    if backup.schema_version != 1 || backup.kind != "scratchpad-collection-backup" {
+        return Err(UNSUPPORTED.into());
     }
     Ok(())
 }
@@ -164,6 +187,40 @@ mod tests {
     }
     fn values() -> serde_json::Value {
         serde_json::json!({"scratchpad_notes":"[]","scratchpad_folders":null,"scratchpad_trash":"[]"})
+    }
+
+    #[test]
+    fn backups_are_checked_by_their_envelope() {
+        assert!(validate_backup(&content()).is_ok());
+        let with_records =
+            serde_json::json!({"schemaVersion":1,"kind":"scratchpad-collection-backup",
+            "exportedAt":"2026-12-16","collection":{"notes":[{"id":"a","content":"x"}],
+            "folders":[{"id":"f"}],"trash":[],"order":{}}})
+            .to_string();
+        assert!(validate_backup(&with_records).is_ok());
+        for unsupported in [
+            r#"{"schemaVersion":2,"kind":"scratchpad-collection-backup","collection":{"notes":[],"folders":[],"trash":[]}}"#,
+            r#"{"schemaVersion":"1","kind":"scratchpad-collection-backup","collection":{"notes":[],"folders":[],"trash":[]}}"#,
+            r#"{"schemaVersion":1.5,"kind":"scratchpad-collection-backup","collection":{"notes":[],"folders":[],"trash":[]}}"#,
+            r#"{"schemaVersion":1,"kind":"other","collection":{"notes":[],"folders":[],"trash":[]}}"#,
+            r#"{"schemaVersion":1,"kind":"scratchpad-collection-backup","collection":{"notes":{},"folders":[],"trash":[]}}"#,
+            r#"{"schemaVersion":1,"kind":"scratchpad-collection-backup","collection":{"notes":[],"folders":[]}}"#,
+            r#"{"schemaVersion":1,"kind":"scratchpad-collection-backup","collection":[]}"#,
+            r#"{"schemaVersion":1,"kind":"scratchpad-collection-backup"}"#,
+            "[]",
+            "null",
+        ] {
+            assert_eq!(
+                validate_backup(unsupported).unwrap_err(),
+                "Not a supported collection backup",
+                "{unsupported}"
+            );
+        }
+        let truncated = &content()[..20];
+        assert_ne!(
+            validate_backup(truncated).unwrap_err(),
+            "Not a supported collection backup"
+        );
     }
 
     #[test]

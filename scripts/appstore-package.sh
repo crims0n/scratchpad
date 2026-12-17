@@ -143,7 +143,7 @@ npm run tauri -- build --target universal-apple-darwin --bundles app --features 
   --config src-tauri/tauri.appstore.conf.json \
   --config src-tauri/tauri.appstore-release.conf.json \
   --config "$work/tauri.signing.conf.json" \
-  -- --locked
+  -- --locked --no-default-features
 
 app="$root/src-tauri/target/universal-apple-darwin/release/bundle/macos/$product.app"
 [[ -d "$app" ]] || fail "The build did not produce $app."
