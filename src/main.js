@@ -2974,6 +2974,10 @@ function dismissNotification(message, sequence = null) {
 // ----------------------------------------------------
 // Event Listeners
 // ----------------------------------------------------
+function isAppModalOpen() {
+  return Boolean(document.querySelector('.help-modal-backdrop[aria-hidden="false"] > [role="dialog"][aria-modal="true"]'));
+}
+
 function attachEventListeners() {
   // inert/readOnly block native interaction. Capture handlers also exclude
   // shortcuts, sidebar actions and events already queued when a transition
@@ -3372,17 +3376,23 @@ function attachEventListeners() {
   replaceOneBtn.addEventListener("click", replaceOne);
   replaceAllBtn.addEventListener("click", replaceAll);
 
+  // Prevent webview printing even when a modal consumes the key on document.
+  window.addEventListener("keydown", (e) => {
+    if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "p") {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!isAppModalOpen()) printNote();
+    }
+  }, true);
+
   // Shortcuts
   document.addEventListener("keydown", (e) => {
     const isMeta = e.metaKey || e.ctrlKey;
     const isShift = e.shiftKey;
-
-    if (isMeta && !isShift && !e.altKey && e.key.toLowerCase() === "p") {
-      e.preventDefault(); // Never let the webview print the app chrome.
-      if (!isThemeModalOpen && !isHelpModalOpen && !isAboutModalOpen && !isMcpConfigModalOpen &&
-          !document.querySelector('[role="dialog"][aria-hidden="false"]')) printNote();
-      return;
-    }
+    const runShortcut = action => {
+      e.preventDefault();
+      if (!isAppModalOpen()) action();
+    };
 
     if (isThemeModalOpen && e.key === "Tab" && !isMeta && !e.altKey) {
       const focusable = [...themeModal.querySelectorAll("button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex='-1'])")]
@@ -3414,18 +3424,15 @@ function attachEventListeners() {
     }
 
     if (isMeta && !e.altKey && (e.key === "+" || e.key === "=")) {
-      e.preventDefault();
-      applyEditorZoom(stepEditorZoom(currentEditorZoom, 1));
+      runShortcut(() => applyEditorZoom(stepEditorZoom(currentEditorZoom, 1)));
       return;
     }
     if (isMeta && !e.altKey && (e.key === "-" || e.key === "_")) {
-      e.preventDefault();
-      applyEditorZoom(stepEditorZoom(currentEditorZoom, -1));
+      runShortcut(() => applyEditorZoom(stepEditorZoom(currentEditorZoom, -1)));
       return;
     }
     if (isMeta && !e.altKey && e.key === "0") {
-      e.preventDefault();
-      applyEditorZoom(DEFAULT_EDITOR_ZOOM);
+      runShortcut(() => applyEditorZoom(DEFAULT_EDITOR_ZOOM));
       return;
     }
 
@@ -3440,52 +3447,41 @@ function attachEventListeners() {
     }
 
     if (isMeta && e.key === "b") {
-      e.preventDefault();
-      toggleSidebar();
+      runShortcut(toggleSidebar);
     }
     if (isMeta && e.key === "n") {
-      e.preventDefault();
-      createNote();
+      runShortcut(createNote);
     }
     if (isMeta && e.key === "f") {
-      e.preventDefault();
-      toggleFindBar();
+      runShortcut(toggleFindBar);
     }
     if (isMeta && e.key === "h") {
-      e.preventDefault();
-      toggleFindBar(true);
+      runShortcut(() => toggleFindBar(true));
     }
     if (e.altKey && e.key.toLowerCase() === "r" && isFindBarOpen) {
-      e.preventDefault();
-      toggleRegexMode();
+      runShortcut(toggleRegexMode);
     }
     if (e.altKey && e.key.toLowerCase() === "c" && isFindBarOpen) {
-      e.preventDefault();
-      toggleMatchCaseMode();
+      runShortcut(toggleMatchCaseMode);
     }
     if (e.altKey && e.key.toLowerCase() === "w" && isFindBarOpen) {
-      e.preventDefault();
-      toggleExactMatchMode();
+      runShortcut(toggleExactMatchMode);
     }
     if (isMeta && (e.key === "\\" || e.key === "|")) {
-      e.preventDefault();
-      toggleSplitNoteMode();
+      runShortcut(toggleSplitNoteMode);
     }
     if ((isMeta && (e.key === "/" || e.key === "?")) || e.key === "F1") {
       e.preventDefault();
-      toggleHelpModal();
+      if (isHelpModalOpen || !isAppModalOpen()) toggleHelpModal();
     }
     if (e.altKey && e.key === "ArrowUp") {
-      e.preventDefault();
-      moveNoteUp();
+      runShortcut(moveNoteUp);
     }
     if (e.altKey && e.key === "ArrowDown") {
-      e.preventDefault();
-      moveNoteDown();
+      runShortcut(moveNoteDown);
     }
     if (isMeta && isShift && e.key.toLowerCase() === "f") {
-      e.preventDefault();
-      toggleFocusMode();
+      runShortcut(toggleFocusMode);
     }
     if (e.key === "Escape") {
       if (isMcpConfigModalOpen) {
