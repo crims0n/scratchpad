@@ -132,7 +132,8 @@ test("local structural saves keep their failure status until a successful retry"
   assert.deepEqual(app.read("scratchpad_notes"), [note]);
 
   app.click("export-btn");
-  assert.equal(status.textContent, "Exporting...");
+  assert.equal(app.invocations.at(-1).command, "save_file_native");
+  assert.equal(status.textContent, "Save failed");
   await new Promise(setImmediate);
   assert.equal(status.textContent, "Save failed");
 

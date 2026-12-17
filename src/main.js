@@ -17,6 +17,7 @@ import { parseBackup, serializeBackup, replaceLocalCollection, recoverLocalResto
 import { createUpdateUi } from "./updates.js";
 import { createMcpWriter, createNoteRevisionTracker, createFolderRevisionTracker } from "./mcp-writes.js";
 import { renderMarkdown, resolveLinkAction, sanitizeMarkdownHtml } from "./markdown.js";
+import { downloadNoteFile, noteExportFilename } from "./note-export.js";
 import { buildNoteHtml, htmlExportFilename, HTML_EXPORT_COLORS } from "./note-html-export.js";
 import { printNoteDocument } from "./note-print.js";
 import { getNotePreview } from "./note-preview.js";
@@ -2475,27 +2476,32 @@ function copyMcpConfigValue(value, label) {
   });
 }
 
-function copyMarkdownToClipboard() {
-  const text = primaryEditor.value;
-  navigator.clipboard.writeText(text).then(() => {
+async function copyMarkdownToClipboard() {
+  const snapshot = selectedNoteSnapshot();
+  if (!snapshot) { showNotification("Select a note to copy"); return; }
+  try {
+    await navigator.clipboard.writeText(snapshot.content);
     showNotification("Markdown copied to clipboard!");
-  }).catch(err => {
-    console.error("Failed to copy", err);
-  });
+  } catch (error) {
+    console.error("Failed to copy Markdown", error);
+    showNotification("Could not copy Markdown");
+  }
 }
 
-function copyHtmlToClipboard() {
-  // Render temporary markdown if in full edit mode
-  let html = markdownPreview.innerHTML;
-  if (currentLayoutMode === "edit" && window.marked) {
-    html = renderMarkdown(primaryEditor.value);
-  }
-  
-  navigator.clipboard.writeText(html).then(() => {
+async function copyHtmlToClipboard() {
+  const snapshot = selectedNoteSnapshot();
+  if (!snapshot) { showNotification("Select a note to copy"); return; }
+  try {
+    if (!window.marked) throw new Error("Markdown parser is unavailable");
+    const preview = document.createElement("div");
+    preview.innerHTML = renderMarkdown(snapshot.content);
+    highlightPreviewCode(preview, window.hljs, syntaxHighlightingEnabled);
+    await navigator.clipboard.writeText(preview.innerHTML);
     showNotification("HTML preview copied to clipboard!");
-  }).catch(err => {
-    console.error("Failed to copy", err);
-  });
+  } catch (error) {
+    console.error("Failed to copy rendered HTML", error);
+    showNotification("Could not copy rendered HTML");
+  }
 }
 
 async function recoverInterruptedCollectionRestore() {
@@ -2853,17 +2859,7 @@ async function exportAsHtmlFile() {
       await invoke("save_html_file_native", { content: html, defaultName });
       showNotification("HTML file saved successfully");
     } else {
-      const url = URL.createObjectURL(new Blob([html], { type: "text/html;charset=utf-8" }));
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = defaultName;
-      link.hidden = true;
-      document.body.appendChild(link);
-      try { link.click(); } finally {
-        link.remove();
-        // Give the browser time to consume the download before releasing it.
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
-      }
+      downloadNoteFile(html, defaultName, "text/html;charset=utf-8");
       showNotification(`Exported as ${defaultName}`);
     }
   } catch (error) {
@@ -2873,43 +2869,25 @@ async function exportAsHtmlFile() {
   }
 }
 
-function exportAsMarkdownFile() {
-  const activeNote = notes.find(n => n.id === activeNoteId);
-  if (!activeNote) return;
-
-  const content = activeNote.content;
-  const fileName = activeNote.title.toLowerCase().replace(/[^a-z0-9]+/g, "-") + ".md";
-  
-  if (window.__TAURI__) {
-    // Show a saving state
-    saveStatus.textContent = "Exporting...";
-    invoke("save_file_native", { content: content, defaultName: fileName })
-      .then((path) => {
-        showNotification("Saved successfully");
-      })
-      .catch((err) => {
-        if (err !== "Cancelled") {
-          showNotification("Export failed: " + err);
-        } else {
-          setSavedState(); // Restore Saved indicator
-        }
-      });
-  } else {
-    // Safe web-based blob download fallback compatible across systems
-    const blob = new Blob([content], { type: "text/markdown;charset=utf-8;" });
-    const link = document.createElement("a");
-    if (link.download !== undefined) {
-      const url = URL.createObjectURL(blob);
-      link.setAttribute("href", url);
-      link.setAttribute("download", fileName);
-      link.style.visibility = "hidden";
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      // The download reads the URL after click() returns; release it shortly after.
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-      showNotification(`Exported as ${fileName}`);
+async function exportAsMarkdownFile() {
+  if (exportBtn.disabled) return;
+  const snapshot = selectedNoteSnapshot();
+  if (!snapshot) { showNotification("Select a note to export"); return; }
+  const { title, content } = snapshot;
+  const defaultName = noteExportFilename(title.toLowerCase(), "md");
+  exportBtn.disabled = true;
+  try {
+    if (window.__TAURI__) {
+      await invoke("save_file_native", { content, defaultName });
+      showNotification("Markdown file saved successfully");
+    } else {
+      downloadNoteFile(content, defaultName, "text/markdown;charset=utf-8");
+      showNotification(`Exported as ${defaultName}`);
     }
+  } catch (error) {
+    if (String(error) !== "Cancelled") showNotification("Markdown export failed: " + error);
+  } finally {
+    exportBtn.disabled = false;
   }
 }
 
