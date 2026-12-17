@@ -23,6 +23,10 @@ mod note_print;
 mod recovery;
 #[cfg(test)]
 mod test_support;
+#[cfg(all(feature = "appstore", feature = "updates"))]
+compile_error!("Build the App Store flavor with `--no-default-features --features appstore`");
+#[cfg(not(any(feature = "appstore", feature = "updates")))]
+compile_error!("Enable either the default `updates` feature or `appstore`");
 #[cfg(not(feature = "appstore"))]
 mod updates;
 #[cfg(feature = "appstore")]
@@ -214,16 +218,49 @@ fn remember_workspace(
         .set_current(db_path)?
         .map(|path| path.to_string_lossy().into_owned());
     #[cfg(all(feature = "appstore", target_os = "macos"))]
-    appstore_files::save_workspace_bookmark(
-        &preferences.with_file_name(WORKSPACE_BOOKMARK_FILE_NAME),
-        db_path.as_deref().map(Path::new),
-    )?;
+    {
+        remember_workspace_bookmark(preferences, db_path.as_deref())
+    }
+    #[cfg(not(all(feature = "appstore", target_os = "macos")))]
+    {
+        write_preferences(
+            preferences,
+            &AppPreferences {
+                last_workspace: db_path,
+            },
+        )
+    }
+}
+
+// The bookmark and the preferences must name the same workspace: on launch the
+// bookmark replaces the saved path. On a first launch neither the config
+// directory nor the bookmark exists yet, so create the directory first, and
+// put the previous bookmark back if the preferences cannot follow it.
+#[cfg(all(feature = "appstore", target_os = "macos"))]
+fn remember_workspace_bookmark(preferences: &Path, db_path: Option<&str>) -> Result<(), String> {
+    let bookmark = preferences.with_file_name(WORKSPACE_BOOKMARK_FILE_NAME);
+    if let Some(parent) = bookmark.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Could not create native preferences directory: {e}"))?;
+    }
+    let previous = match fs::read_to_string(&bookmark) {
+        Ok(previous) => Some(previous),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(format!("Could not read the workspace bookmark: {error}")),
+    };
+    appstore_files::save_workspace_bookmark(&bookmark, db_path.map(Path::new))?;
     write_preferences(
         preferences,
         &AppPreferences {
-            last_workspace: db_path,
+            last_workspace: db_path.map(str::to_owned),
         },
     )
+    .inspect_err(|_| {
+        let _ = match &previous {
+            Some(previous) => file_export::export(&bookmark, previous),
+            None => fs::remove_file(&bookmark).map_err(|error| error.to_string()),
+        };
+    })
 }
 
 // Note struct representation matching frontend note
@@ -651,7 +688,7 @@ fn select_db_file(workspaces: tauri::State<'_, Workspaces>) -> Result<Option<Str
         rfd::MessageDialogResult::Custom(action) if action == OPEN_EXISTING => (
             rfd::FileDialog::new()
                 .set_title("Open Scratchpad Workspace")
-                .add_filter("Scratchpad Workspace", &["db", "sqlite"])
+                .add_filter("Scratchpad Workspace", &workspace::WORKSPACE_EXTENSIONS)
                 .pick_file(),
             false,
         ),
@@ -659,7 +696,7 @@ fn select_db_file(workspaces: tauri::State<'_, Workspaces>) -> Result<Option<Str
             rfd::FileDialog::new()
                 .set_title("Create Scratchpad Workspace")
                 .set_file_name("scratchpad.db")
-                .add_filter("Scratchpad Workspace", &["db", "sqlite"])
+                .add_filter("Scratchpad Workspace", &workspace::WORKSPACE_EXTENSIONS)
                 .save_file(),
             true,
         ),
@@ -668,7 +705,7 @@ fn select_db_file(workspaces: tauri::State<'_, Workspaces>) -> Result<Option<Str
         rfd::MessageDialogResult::Yes => (
             rfd::FileDialog::new()
                 .set_title("Open Scratchpad Workspace")
-                .add_filter("Scratchpad Workspace", &["db", "sqlite"])
+                .add_filter("Scratchpad Workspace", &workspace::WORKSPACE_EXTENSIONS)
                 .pick_file(),
             false,
         ),
@@ -676,7 +713,7 @@ fn select_db_file(workspaces: tauri::State<'_, Workspaces>) -> Result<Option<Str
             rfd::FileDialog::new()
                 .set_title("Create Scratchpad Workspace")
                 .set_file_name("scratchpad.db")
-                .add_filter("Scratchpad Workspace", &["db", "sqlite"])
+                .add_filter("Scratchpad Workspace", &workspace::WORKSPACE_EXTENSIONS)
                 .save_file(),
             true,
         ),
@@ -1517,6 +1554,44 @@ mod tests {
             "settings-unreadable"
         );
         fs::remove_file(preferences).unwrap();
+    }
+
+    #[cfg(all(feature = "appstore", target_os = "macos"))]
+    #[test]
+    fn app_store_bookmarks_create_the_config_directory_and_follow_the_preferences() {
+        let directory = crate::test_support::TestDirectory::new("remember-bookmark");
+        // A first launch: the config directory does not exist yet.
+        let preferences = directory.join("config").join(PREFERENCES_FILE_NAME);
+        let bookmark = preferences.with_file_name(WORKSPACE_BOOKMARK_FILE_NAME);
+        let workspaces = Workspaces::default();
+        let workspace = |name: &str| {
+            let path = workspaces.authorize(&directory.join(name), true).unwrap();
+            drop(workspaces.open(path.to_str().unwrap()).unwrap());
+            path
+        };
+        let first = workspace("first.db");
+        remember_workspace(&preferences, &workspaces, Some(&first)).unwrap();
+        let saved = fs::read(&bookmark).unwrap();
+        assert_eq!(
+            read_preferences(&preferences)
+                .unwrap()
+                .unwrap()
+                .last_workspace,
+            Some(first.to_string_lossy().into_owned())
+        );
+
+        // Preferences that cannot be replaced must not leave the bookmark
+        // pointing at a different workspace than they do.
+        fs::remove_file(&preferences).unwrap();
+        fs::create_dir(&preferences).unwrap();
+        fs::write(preferences.join("occupied"), "").unwrap();
+        let second = workspace("second.db");
+        assert!(remember_workspace(&preferences, &workspaces, Some(&second)).is_err());
+        assert_eq!(fs::read(&bookmark).unwrap(), saved);
+
+        fs::remove_file(&bookmark).unwrap();
+        assert!(remember_workspace(&preferences, &workspaces, Some(&second)).is_err());
+        assert!(!bookmark.exists());
     }
 
     #[test]

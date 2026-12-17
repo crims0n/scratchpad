@@ -79,6 +79,11 @@ pub(crate) struct Workspaces(Mutex<Grants>);
 // SQLite keeps these files beside a database while it is open.
 pub(crate) const SQLITE_SIDECAR_SUFFIXES: [&str; 3] = ["-journal", "-wal", "-shm"];
 
+// Offered by the workspace dialogs. The App Store sandbox only reaches a
+// workspace's sidecars for extensions declared in Info.appstore.plist, so a
+// test keeps that list in step with this one.
+pub(crate) const WORKSPACE_EXTENSIONS: [&str; 3] = ["db", "sqlite", "sqlite3"];
+
 pub(crate) fn canonical_path(path: &Path) -> Result<PathBuf, String> {
     if !path.is_absolute() {
         return Err("Choose an absolute workspace file path".into());
@@ -212,6 +217,41 @@ mod tests {
 
     fn directory() -> crate::test_support::TestDirectory {
         crate::test_support::TestDirectory::new("grants")
+    }
+
+    #[test]
+    fn the_app_store_plist_declares_every_workspace_extension_and_its_sidecars() {
+        let plist = include_str!("../Info.appstore.plist");
+        let mut declared = Vec::new();
+        let mut in_extensions = false;
+        for line in plist.lines().map(str::trim) {
+            match line {
+                "<key>CFBundleTypeExtensions</key>" => in_extensions = true,
+                "</array>" => in_extensions = false,
+                _ if in_extensions => {
+                    if let Some(value) = line
+                        .strip_prefix("<string>")
+                        .and_then(|line| line.strip_suffix("</string>"))
+                    {
+                        declared.push(value.to_string());
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut expected: Vec<String> = WORKSPACE_EXTENSIONS
+            .iter()
+            .flat_map(|extension| {
+                std::iter::once(extension.to_string()).chain(
+                    SQLITE_SIDECAR_SUFFIXES
+                        .iter()
+                        .map(move |suffix| format!("{extension}{suffix}")),
+                )
+            })
+            .collect();
+        declared.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(declared, expected);
     }
 
     #[cfg(all(feature = "appstore", target_os = "macos"))]

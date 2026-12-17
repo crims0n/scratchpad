@@ -61,10 +61,10 @@ jobs:
 
       # The default configuration is linted and tested by the other jobs.
       - name: Lint App Store configuration
-        run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets --features appstore -- -D warnings
+        run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets --no-default-features --features appstore -- -D warnings
 
       - name: Test App Store configuration
-        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --features appstore
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features --features appstore
 
   windows-transition:
     name: Verify Windows beta transition

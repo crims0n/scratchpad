@@ -4,6 +4,10 @@
 <dict>
   <key>ITSAppUsesNonExemptEncryption</key>
   <false/>
+  <!-- Keep both lists in step with WORKSPACE_EXTENSIONS and
+       SQLITE_SIDECAR_SUFFIXES in src/workspace.rs; a test checks them. The
+       sandbox reaches a workspace's journal files only through the related
+       item type below. -->
   <key>CFBundleDocumentTypes</key>
   <array>
     <dict>
@@ -17,6 +21,7 @@
       <array>
         <string>db</string>
         <string>sqlite</string>
+        <string>sqlite3</string>
       </array>
     </dict>
     <dict>
@@ -36,6 +41,9 @@
         <string>sqlite-journal</string>
         <string>sqlite-wal</string>
         <string>sqlite-shm</string>
+        <string>sqlite3-journal</string>
+        <string>sqlite3-wal</string>
+        <string>sqlite3-shm</string>
       </array>
     </dict>
   </array>

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::Path;
 
 // Directory fsync is best-effort durability. FAT32/exFAT, SMB, and many FUSE
@@ -31,6 +31,28 @@ fn tolerate_unsupported_sync(result: std::io::Result<()>) -> Result<(), String> 
     }
 }
 
+// Reads the written file back in fixed-size chunks, so verifying a large
+// export never holds a second full copy of it.
+fn file_matches(path: &Path, expected: &[u8]) -> std::io::Result<bool> {
+    let mut file = fs::File::open(path)?;
+    let mut buffer = vec![0; 64 * 1024];
+    let mut remaining = expected;
+    loop {
+        let read = match file.read(&mut buffer) {
+            Ok(read) => read,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        if read == 0 {
+            return Ok(remaining.is_empty());
+        }
+        match remaining.split_at_checked(read) {
+            Some((chunk, rest)) if chunk == &buffer[..read] => remaining = rest,
+            _ => return Ok(false),
+        }
+    }
+}
+
 pub(crate) fn write_new_verified(path: &Path, content: &str) -> Result<(), String> {
     write_new_verified_with_permissions(path, content, 0o600, None)
 }
@@ -52,7 +74,7 @@ fn write_new_verified_with_permissions(
     file.write_all(content.as_bytes())
         .map_err(|error| error.to_string())?;
     file.sync_all().map_err(|error| error.to_string())?;
-    if fs::read(path).map_err(|error| error.to_string())? != content.as_bytes() {
+    if !file_matches(path, content.as_bytes()).map_err(|error| error.to_string())? {
         return Err("Export verification failed".into());
     }
     // Verify while staging is readable, before restoring a write-only mode.
@@ -143,6 +165,25 @@ mod tests {
     use super::*;
     #[cfg(all(feature = "appstore", target_os = "macos"))]
     use std::path::PathBuf;
+
+    #[test]
+    fn verification_compares_the_whole_file_across_chunk_boundaries() {
+        let directory = crate::test_support::TestDirectory::new("verify-chunks");
+        let path = directory.join("export.txt");
+        let content: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+        fs::write(&path, &content).unwrap();
+        assert!(file_matches(&path, &content).unwrap());
+        assert!(!file_matches(&path, &content[..content.len() - 1]).unwrap());
+        let mut longer = content.clone();
+        longer.push(0);
+        assert!(!file_matches(&path, &longer).unwrap());
+        let mut changed = content.clone();
+        changed[64 * 1024] ^= 1;
+        assert!(!file_matches(&path, &changed).unwrap());
+        fs::write(&path, "").unwrap();
+        assert!(file_matches(&path, b"").unwrap());
+        assert!(!file_matches(&path, b"x").unwrap());
+    }
 
     #[test]
     fn directory_sync_ignores_filesystems_that_cannot_sync_directories() {
