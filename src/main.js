@@ -1845,7 +1845,7 @@ async function registerCloseHandler() {
         }
         nativeQuitRequestId = id;
         nativeQuitTransition = transition;
-        let approved = false, offerDiscard = false;
+        let approved = false, offerDiscard = false, declineAccepted = false;
         try {
           await dbSaveQueue;
           if (nativeQuitRequestId !== id) return;
@@ -1863,6 +1863,9 @@ async function registerCloseHandler() {
           }
           const accepted = await invoke("complete_native_quit", { requestId: id, saved });
           approved = saved && accepted; // Expired requests cannot quit later.
+          // A rejected decline means the native watchdog already claimed this
+          // quit and is showing its own Quit Without Saving choice.
+          if (!saved) declineAccepted = accepted;
         } catch (error) {
           showNotification("Could not save the latest changes; quit cancelled");
           await invoke("complete_native_quit", { requestId: id, saved: false })
@@ -1875,9 +1878,11 @@ async function registerCloseHandler() {
           }
         }
         // The quit was already declined, so the native watchdog cannot prompt
-        // over this choice. Destroying the main window exits the app.
+        // over this choice, and a declined reply the watchdog had claimed must
+        // not stack a second alert over its own. Destroying the main window
+        // exits the app.
         if (offerDiscard) {
-          if (await confirmDiscardUnsavedChanges("quit")) {
+          if (declineAccepted && await confirmDiscardUnsavedChanges("quit")) {
             isClosing = true;
             try {
               await appWindow.destroy();

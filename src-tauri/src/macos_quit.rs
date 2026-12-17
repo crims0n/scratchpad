@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::{Emitter, Manager};
 
+const CANCEL: usize = 0;
 const NOW: usize = 1;
 const LATER: usize = 2;
 const QUIT_REQUEST: &str = "scratchpad-native-quit";
@@ -39,14 +40,6 @@ impl QuitState {
             claimed: false,
         });
         (LATER, Some(id))
-    }
-
-    fn pending(&self, id: &str) -> bool {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .as_ref()
-            .is_some_and(|pending| pending.id == id && !pending.claimed)
     }
 
     fn current(&self) -> Option<String> {
@@ -100,7 +93,19 @@ impl QuitBridge {
     }
 }
 
-extern "C-unwind" fn should_terminate(delegate: &AnyObject, _: Sel, _: &AnyObject) -> usize {
+extern "C-unwind" fn should_terminate(delegate: &AnyObject, sel: Sel, sender: &AnyObject) -> usize {
+    // A panic must not unwind into AppKit. Keeping the app open is the only
+    // reply that cannot lose edits; the user can quit again.
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        should_terminate_inner(delegate, sel, sender)
+    }))
+    .unwrap_or_else(|_| {
+        eprintln!("Scratchpad could not prepare to quit; the quit was cancelled");
+        CANCEL
+    })
+}
+
+fn should_terminate_inner(delegate: &AnyObject, _: Sel, _: &AnyObject) -> usize {
     // SAFETY: only attach_bridge writes this private association key, retaining
     // a QuitBridge for the delegate's lifetime. AppKit calls us on the main thread.
     let bridge = unsafe {
@@ -114,7 +119,15 @@ extern "C-unwind" fn should_terminate(delegate: &AnyObject, _: Sel, _: &AnyObjec
     if let Some(id) = request {
         // The production closure only queues work. Do not re-enter Tauri from
         // inside AppKit's terminate: dispatch (run_on_main_thread can run inline).
-        (bridge.request)(id);
+        let queued = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            (bridge.request)(id.clone())
+        }));
+        if queued.is_err() {
+            // Nothing will ever reply to this request, so it must not block
+            // the next quit attempt.
+            bridge.state.finish(&id);
+            return CANCEL;
+        }
     }
     reply
 }
@@ -188,7 +201,17 @@ pub(crate) fn complete<R: tauri::Runtime>(
     if !state.claim(id) {
         return false;
     }
-    let state = state.inner().clone();
+    reply_claimed(app, state.inner().clone(), id, saved);
+    true
+}
+
+// Delivers a reply already claimed with QuitState::claim.
+fn reply_claimed<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    state: Arc<QuitState>,
+    id: &str,
+    saved: bool,
+) {
     let app = app.clone();
     let id = id.to_string();
     DispatchQueue::main().exec_async(move || {
@@ -202,7 +225,6 @@ pub(crate) fn complete<R: tauri::Runtime>(
         // reserved for failed saves, busy operations or the user's Keep Open choice.
         reply_to_appkit(saved);
     });
-    true
 }
 
 pub(crate) fn main_window_destroyed<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
@@ -218,14 +240,18 @@ pub(crate) fn main_window_destroyed<R: tauri::Runtime>(app: &tauri::AppHandle<R>
     complete(app, &id, true)
 }
 
-fn timeout(app: &tauri::AppHandle, state: &QuitState, id: &str) {
-    if !state.pending(id) {
-        return;
-    }
+fn timeout(app: &tauri::AppHandle, state: &Arc<QuitState>, id: &str) {
     let Some(window) = app.get_webview_window("main") else {
         complete(app, id, true);
         return;
     };
+    // Claim the reply before showing the alert. A save result or cancellation
+    // that arrives while it is open is then refused, so the frontend cannot
+    // stack its own alert over this one, and quitting again while it is open
+    // does not start another request.
+    if !state.claim(id) {
+        return;
+    }
     // This native choice remains available when the renderer never loads or a
     // save promise never resolves. A timeout alone must never discard edits.
     let choice = rfd::MessageDialog::new()
@@ -236,7 +262,7 @@ fn timeout(app: &tauri::AppHandle, state: &QuitState, id: &str) {
         .set_description("Scratchpad has not confirmed that your latest edits were saved. Keep the app open to wait or recover your work, or quit without saving. Unsaved changes may be lost if you quit.")
         .set_buttons(rfd::MessageButtons::YesNoCancelCustom("Keep Open".into(), "Quit Without Saving".into(), "Cancel".into()))
         .show();
-    complete(app, id, chose_quit_without_saving(&choice));
+    reply_claimed(app, state.clone(), id, chose_quit_without_saving(&choice));
 }
 
 fn chose_quit_without_saving(choice: &rfd::MessageDialogResult) -> bool {
@@ -310,9 +336,8 @@ mod tests {
         let first = first.unwrap();
         assert_eq!(state.begin(true), (LATER, None));
         assert!(state.claim(&first));
-        assert!(!state.claim(&first));
         assert!(
-            !state.pending(&first),
+            !state.claim(&first),
             "the watchdog must not prompt after a reply is claimed"
         );
         assert_eq!(
@@ -324,7 +349,7 @@ mod tests {
         assert!(!state.finish(&first));
         let second = state.begin(true).1.unwrap();
         assert!(!state.finish(&first));
-        assert!(state.pending(&second));
+        assert!(state.claim(&second));
         assert!(state.finish(&second));
     }
 
@@ -340,6 +365,25 @@ mod tests {
         assert!(state.claim(&id));
 
         assert!(!main_window_destroyed(app.handle()));
+    }
+
+    #[test]
+    fn a_quit_claimed_by_the_timeout_alert_refuses_late_replies_and_new_requests() {
+        let app = tauri::test::mock_app();
+        let state = Arc::new(QuitState::default());
+        app.manage(state.clone());
+        let id = state.begin(true).1.unwrap();
+        // timeout() claims before it shows the alert.
+        assert!(state.claim(&id));
+        assert!(!complete(app.handle(), &id, false), "a late cancellation");
+        assert!(!complete(app.handle(), &id, true), "a late save");
+        assert_eq!(
+            state.begin(true),
+            (LATER, None),
+            "quitting again while the alert is open must not start another request"
+        );
+        assert!(state.finish(&id));
+        assert!(state.begin(true).1.is_some());
     }
 
     #[test]
@@ -401,6 +445,57 @@ mod tests {
                 assert_eq!(reply, NOW);
             }
         }
+    }
+
+    #[test]
+    fn a_panic_while_preparing_to_quit_keeps_the_app_open_and_allows_retry() {
+        let name = CString::new(format!(
+            "ScratchpadQuitPanic{}",
+            uuid::Uuid::new_v4().simple()
+        ))
+        .unwrap();
+        let class = ClassBuilder::new(&name, NSObject::class())
+            .unwrap()
+            .register();
+        let state = Arc::new(QuitState::default());
+        let panic_in_main = Arc::new(AtomicBool::new(true));
+        let panic_in_request = Arc::new(AtomicBool::new(true));
+        let (main_flag, request_flag) = (panic_in_main.clone(), panic_in_request.clone());
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let record = requests.clone();
+        // SAFETY: this subclass inherits NSObject's new and adds no ivars.
+        let delegate: Retained<AnyObject> = unsafe { msg_send![class, new] };
+        attach_bridge(
+            &delegate,
+            Bridge {
+                state: state.clone(),
+                has_main: Box::new(move || {
+                    assert!(!main_flag.swap(false, Ordering::SeqCst), "simulated panic");
+                    true
+                }),
+                request: Box::new(move |id| {
+                    assert!(
+                        !request_flag.swap(false, Ordering::SeqCst),
+                        "simulated panic"
+                    );
+                    record.lock().unwrap().push(id);
+                }),
+            },
+        )
+        .unwrap();
+        let ask = || -> usize {
+            // SAFETY: the delegate implements applicationShouldTerminate:.
+            unsafe { msg_send![&*delegate, applicationShouldTerminate: &*delegate] }
+        };
+        assert_eq!(ask(), CANCEL, "a panic before any request");
+        assert_eq!(ask(), CANCEL, "a panic while queueing the request");
+        assert_eq!(
+            state.current(),
+            None,
+            "an unqueued request must not block retries"
+        );
+        assert_eq!(ask(), LATER);
+        assert_eq!(requests.lock().unwrap().len(), 1);
     }
 
     #[test]

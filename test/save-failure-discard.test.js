@@ -11,14 +11,14 @@ import { bootApp, getAppElement, settle } from "./helpers/app-harness.js";
 let instance = 15200;
 const notes = [{ id: "note", title: "Note", content: "original", updatedAt: 1, isTitleLocked: true }];
 
-async function boot({ discard, fail = true }) {
+async function boot({ discard, fail = true, quitAccepted = true }) {
   let closeHandler, destroyed = 0;
   const app = await bootApp({ instance: instance++, handlers: {
     load_workspace_preference: () => "/tmp/save-failure-discard.db",
     start_mcp_server: () => ({ command: "/scratchpad", args: ["--mcp-stdio"] }),
     load_db_notes: () => notes,
     save_workspace_db: () => { if (fail) throw new Error("read-only file system"); },
-    complete_native_quit: () => true,
+    complete_native_quit: () => quitAccepted,
     confirm_discard_unsaved: () => discard
   }, windowApi: { getCurrentWindow: () => ({
     onCloseRequested: async handler => { closeHandler = handler; },
@@ -72,6 +72,20 @@ test("a failed native quit is declined before discarding is offered", async () =
   assert.deepEqual(prompts(discarded.app), [{ action: "quit" }]);
   assert.equal(discarded.destroyed(), 1);
   discarded.app.dom.window.close();
+});
+
+test("a quit decline the native watchdog already claimed does not stack a discard alert", async () => {
+  // The watchdog's timeout alert is up and offers Quit Without Saving itself.
+  const { app, destroyed } = await boot({ discard: true, quitAccepted: false });
+  await app.emit("scratchpad-native-quit", "claimed");
+  assert.deepEqual(app.invocations.find(call => call.command === "complete_native_quit").args,
+    { requestId: "claimed", saved: false });
+  assert.deepEqual(prompts(app), []);
+  assert.equal(destroyed(), 0);
+  assert.equal(document.getElementById("app").inert, false);
+  assert.equal(getAppElement("editor").readOnly, false);
+  assert.equal(getAppElement("editor").value, "unsaved edit");
+  app.dom.window.close();
 });
 
 test("collection writes stay locked while the quit discard choice is pending", async () => {
