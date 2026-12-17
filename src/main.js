@@ -745,7 +745,7 @@ async function loadRememberedWorkspacePath() {
   } catch (err) {
     if (err?.kind === "workspace-unavailable" || err?.kind === "legacy-workspace-unavailable") {
       if (legacyReadable) prefs.remove(LEGACY_WORKSPACE_KEY);
-      return { known: true, path: null, unavailable: true };
+      return { known: true, path: null, unavailable: true, message: err.message };
     }
     console.error("Failed to load native workspace preference", err);
     // Unknown even when a legacy path survives: the native preference takes
@@ -840,12 +840,15 @@ async function init() {
       // the workspace has answered. Editing it here cannot be undone by the
       // workspace opening on a later launch.
       updateDbUiState(false);
-      showNotification("Workspace unavailable; using local notes");
+      showNotification(`Workspace unavailable. Using local notes. ${err?.message || err}`);
     }
   } else {
     updateDbUiState(false);
     if (rememberedWorkspace.unavailable) {
-      showNotification("Workspace unavailable; using local notes");
+      const detail = rememberedWorkspace.message;
+      showNotification(detail
+        ? `Workspace unavailable. Using local notes. ${detail}`
+        : "Workspace unavailable. Using local notes.");
     } else if (!rememberedWorkspace.known) {
       showNotification("Workspace settings unreadable; using local notes");
     }
@@ -3913,7 +3916,7 @@ async function connectDatabaseImpl() {
   try {
     path = await invoke("select_db_file");
   } catch (err) {
-    showNotification("Database selection failed: " + err);
+    showNotification(err?.message || String(err));
     return;
   }
   if (!path) return;
@@ -3943,7 +3946,7 @@ async function connectDatabaseImpl() {
     }
   } catch (err) {
     console.error("Failed to read SQLite database", err);
-    showNotification("Could not open workspace; using local notes");
+    showNotification(`Could not load workspace. ${err?.message || err}`);
     return;
   }
 
