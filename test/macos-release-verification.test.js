@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -41,10 +41,10 @@ test("macOS verification requires a successful, enabled Gatekeeper status", { sk
   }
 });
 
-test("macOS finalization hands off stapled bytes and evidence only after verification succeeds", { skip: process.platform === "win32" }, () => {
+test("macOS release verifies stapled assets after credential cleanup and records evidence on success", { skip: process.platform === "win32" }, () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "scratchpad-finalize-macos-")));
   try {
-    const assets = join(root, "assets");
+    const assets = join(root, "release-assets");
     const scripts = join(root, "scripts");
     mkdirSync(assets);
     mkdirSync(scripts);
@@ -54,27 +54,65 @@ test("macOS finalization hands off stapled bytes and evidence only after verific
     const fake = (name, body) => writeFileSync(join(root, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
     fake("codesign", "exit 0");
     fake("xcrun", 'if [ "$1" = notarytool ]; then echo accepted; else printf "ticket" >> "$3"; fi');
-    fake("plutil", 'if [ "$2" = status ]; then echo Accepted; else echo submission-id; fi');
+    fake("plutil", 'if [ "$2" = status ]; then echo "$TEST_NOTARY_STATUS"; else echo submission-id; fi');
+    fake("security", '[ "$1" = delete-keychain ] || exit 2\n[ "$TEST_CLEANUP_EXIT" = 0 ] || exit 1\nrm "$2"');
     fake("gh", 'echo "Unexpected GitHub access" >&2; exit 99');
-    writeFileSync(join(scripts, "verify-macos-release.sh"),
-      '#!/bin/sh\ngrep -q ticket "$3" || exit 2\nexit "$TEST_VERIFY_EXIT"\n', { mode: 0o755 });
+    fake("scripts/verify-macos-release.sh", `
+[ "$1" = --team ] && [ "$2" = TESTTEAM00 ] || exit 2
+[ ! -e "$RUNNER_TEMP/scratchpad-signing.keychain-db" ] || exit 3
+[ ! -e "$RUNNER_TEMP/private_keys" ] && [ ! -e "$RUNNER_TEMP/developer-id.p12" ] || exit 4
+grep -q ticket "$3" && grep -q 'signed app archive' "$4" || exit 5
+exit "$TEST_VERIFY_EXIT"`);
+
+    const workflow = readFileSync(new URL("../.github/workflows/release.yml", import.meta.url), "utf8");
+    const commandsFor = name => workflow.split(`      - name: ${name}\n`)[1]
+      .split("\n      - name: ")[0].split("        run: |\n")[1];
+    const cleanup = commandsFor("Remove macOS signing credentials");
+    const verify = commandsFor("Verify macOS release and record evidence");
     const dmg = "Scratchpad_1.0.0_universal.dmg";
     const archive = "Scratchpad_1.0.0_universal.app.tar.gz";
     const evidence = join(root, "macos.json");
+    const keychain = join(root, "scratchpad-signing.keychain-db");
+    const keyDir = join(root, "private_keys");
+    const certificate = join(root, "developer-id.p12");
     writeFileSync(join(assets, archive), "signed app archive");
-    for (const fail of [true, false]) {
+    for (const failure of ["notarization", "cleanup", "verification", null]) {
       writeFileSync(join(assets, dmg), "signed DMG");
-      const result = spawnSync("bash", [join(scripts, "finalize-macos-release.sh"), "--assets-dir", assets], {
-        encoding: "utf8", env: { ...process.env, PATH: `${root}${delimiter}${process.env.PATH}`, RUNNER_TEMP: root,
-          MACOS_SIGNING_IDENTITY: "test", MACOS_SIGNING_TEAM_ID: "TESTTEAM00", APPLE_API_KEY: "test",
-          APPLE_API_ISSUER: "test", APPLE_API_KEY_PATH: "test", TEST_VERIFY_EXIT: fail ? "1" : "0",
-          VERIFICATION_EVIDENCE_PATH: evidence, RELEASE_ARCHITECTURE: "universal", RELEASE_ID: "123", RELEASE_VERSION: "1.0.0",
-          GITHUB_SHA: "a".repeat(40), GITHUB_RUN_ID: "456" }
+      writeFileSync(keychain, "fixture keychain");
+      mkdirSync(keyDir);
+      writeFileSync(join(keyDir, "AuthKey_test.p8"), "fixture notary key");
+      writeFileSync(certificate, "fixture certificate");
+      const env = { ...process.env, PATH: `${root}${delimiter}${process.env.PATH}`, RUNNER_TEMP: root,
+        MACOS_SIGNING_TEAM_ID: "TESTTEAM00", VERIFICATION_EVIDENCE_PATH: evidence,
+        RELEASE_ARCHITECTURE: "universal", RELEASE_ID: "123", RELEASE_VERSION: "1.0.0",
+        GITHUB_SHA: "a".repeat(40), GITHUB_RUN_ID: "456" };
+      const signResult = spawnSync("bash", [join(scripts, "finalize-macos-release.sh"), "--assets-dir", assets], {
+        cwd: root, encoding: "utf8", env: { ...env, MACOS_SIGNING_IDENTITY: "test", APPLE_API_KEY: "test",
+          APPLE_API_ISSUER: "test", APPLE_API_KEY_PATH: join(keyDir, "AuthKey_test.p8"),
+          TEST_NOTARY_STATUS: failure === "notarization" ? "Invalid" : "Accepted" }
       });
-      assert.ifError(result.error);
-      assert.equal(result.status, fail ? 1 : 0, result.stdout + result.stderr);
-      assert.equal(readFileSync(join(assets, dmg), "utf8"), fail ? "signed DMG" : "signed DMGticket");
-      assert.equal(existsSync(evidence), !fail);
+      assert.ifError(signResult.error);
+      assert.equal(signResult.status, failure === "notarization" ? 1 : 0, signResult.stdout + signResult.stderr);
+      assert.equal(readFileSync(join(assets, dmg), "utf8"), failure === "notarization" ? "signed DMG" : "signed DMGticket");
+      assert.equal(existsSync(evidence), false);
+      assert.equal(readdirSync(root).some(name => name.startsWith("macos-release.")), false);
+
+      const cleanupResult = spawnSync("bash", ["-e", "-c", cleanup], {
+        cwd: root, encoding: "utf8", env: { ...env, TEST_CLEANUP_EXIT: failure === "cleanup" ? "1" : "0" }
+      });
+      assert.ifError(cleanupResult.error);
+      assert.equal(cleanupResult.status, failure === "cleanup" ? 1 : 0, cleanupResult.stdout + cleanupResult.stderr);
+      assert.equal(existsSync(keychain), failure === "cleanup");
+      assert.equal(existsSync(keyDir), false);
+      assert.equal(existsSync(certificate), false);
+      if (signResult.status || cleanupResult.status) continue;
+
+      const verifyResult = spawnSync("bash", ["-e", "-c", verify], {
+        cwd: root, encoding: "utf8", env: { ...env, TEST_VERIFY_EXIT: failure === "verification" ? "1" : "0" }
+      });
+      assert.ifError(verifyResult.error);
+      assert.equal(verifyResult.status, failure === "verification" ? 1 : 0, verifyResult.stdout + verifyResult.stderr);
+      assert.equal(existsSync(evidence), failure === null);
     }
     const record = JSON.parse(readFileSync(evidence, "utf8"));
     assert.equal(record.platform, "macos");

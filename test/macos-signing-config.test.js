@@ -50,5 +50,15 @@ test("the macOS stable build uses Developer ID signing and notarizes", async () 
   for (const name of ["APPLE_API_ISSUER", "APPLE_API_KEY", "APPLE_API_KEY_PATH"]) {
     assert.match(workflow, new RegExp(`^\\s+${name}: `, "m"), `${name} must reach the build for notarization`);
   }
-  assert.match(workflow, /if: always\(\) && matrix\.platform == 'macos-latest'\r?\n\s+run: \|\r?\n\s+security delete-keychain/);
+  const finalize = workflow.indexOf("scripts/finalize-macos-release.sh");
+  const cleanup = workflow.indexOf("- name: Remove macOS signing credentials");
+  const verify = workflow.indexOf("- name: Verify macOS release and record evidence");
+  const upload = workflow.indexOf("- name: Save verified release files");
+  assert.ok(finalize < cleanup && cleanup < verify && verify < upload);
+  assert.match(workflow.slice(cleanup, verify), /if: always\(\) && matrix\.platform == 'macos-latest'/);
+
+  const verification = workflow.slice(verify, workflow.indexOf("\n      - name:", verify));
+  assert.match(verification, /if: matrix\.platform == 'macos-latest'/);
+  assert.doesNotMatch(verification, /APPLE_API_|MACOS_SIGNING_IDENTITY|MACOS_SIGNING_KEYCHAIN/);
+  assert.match(verification, /scripts\/verify-macos-release\.sh.*\n\s+node scripts\/release-verification\.mjs macos/);
 });

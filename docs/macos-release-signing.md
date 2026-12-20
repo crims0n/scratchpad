@@ -4,8 +4,8 @@ The Stable Release workflow signs the universal macOS app and DMG with a Develop
 
 1. `scripts/setup-macos-signing.sh` imports the certificate into a temporary keychain and writes the App Store Connect API key to the runner's temp directory. It fails unless the certificate holds a valid identity matching `src-tauri/tauri.macos-signing.conf.json` and the notary service accepts the API key, so bad credentials stop the job before the build.
 2. `src-tauri/tauri.macos-signing.conf.json` sets the signing identity and the hardened runtime. It comes after `tauri.release.conf.json` on the command line. Stable packaging never applies a beta or ad-hoc signing override. Tauri signs the executable and bundle with a secure timestamp, notarizes and staples the `.app`, and signs the DMG.
-3. `scripts/stage-release-assets.mjs` collects the local DMG and app archive under the expected release filenames. `scripts/finalize-macos-release.sh --assets-dir DIR` notarizes and staples the staged DMG, runs `scripts/verify-macos-release.sh` on both files, and copies the exact verified bytes back to that directory. It has no GitHub token or draft access.
-4. The keychain, certificate and API key file are deleted at the end of the job, even if it fails.
+3. `scripts/stage-release-assets.mjs` collects the local DMG and app archive under the expected release filenames. `scripts/finalize-macos-release.sh --assets-dir DIR` notarizes and staples a copy of the DMG and copies the stapled bytes back to that directory. This step has no GitHub token or draft access.
+4. The workflow removes the temporary keychain, certificate and API key file even if packaging or notarization fails. After successful cleanup, `scripts/verify-macos-release.sh` checks the staged DMG and app archive and runs the launch checks.
 
 `verify-macos-release.sh` fails the job unless the DMG, and the app inside both the DMG and the archive, meet all of these:
 
@@ -91,5 +91,5 @@ CI cannot test a real download or the editor UI. Before publishing a release, on
 ## Testing changes to the scripts
 
 - `verify-macos-release.sh --team <TEAMID> <file.dmg|file.app.tar.gz|file.app>...` runs locally on any Mac.
-- `finalize-macos-release.sh --assets-dir DIR` notarizes and verifies local assets, then replaces the local DMG with its stapled bytes. It never contacts GitHub. It needs the `MACOS_SIGNING_*` and `APPLE_API_*` variables it documents.
+- `finalize-macos-release.sh --assets-dir DIR` notarizes and staples a local DMG using the documented `MACOS_SIGNING_*` and `APPLE_API_*` variables. Run `verify-macos-release.sh` separately after removing the temporary signing and notarization credentials.
 - `setup-macos-signing.sh` changes the user keychain search list, so run it only on CI runners.
