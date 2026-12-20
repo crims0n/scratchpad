@@ -41,9 +41,13 @@ if [[ -n "${SIGNING_VALIDATION_EVIDENCE_PATH:-}" && "$architecture" == all ]]; t
 fi
 
 : "${assets_dir:?--assets-dir must select local release assets}"
-assets_dir=$(cd "$assets_dir" && pwd)
-
 fingerprint=${SIGNING_KEY_FINGERPRINT:?SIGNING_KEY_FINGERPRINT must be set}
+if [[ ! "$fingerprint" =~ ^[0-9A-F]{40}$ ]]; then
+  echo 'SIGNING_KEY_FINGERPRINT must contain 40 uppercase hexadecimal characters.' >&2
+  exit 2
+fi
+
+assets_dir=$(cd "$assets_dir" && pwd)
 public_key=$(realpath "$public_key")
 scripts=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/linux-release.XXXXXX")
@@ -79,7 +83,7 @@ cd "$work/assets"
 gpg --batch --no-options --homedir "$work/verify" --dearmor < "$public_key" > "$work/verify/release-signing.gpg"
 key_fingerprints=$(gpg --batch --no-options --homedir "$work/verify" --show-keys --with-colons "$public_key" \
   | awk -F: '$1 == "fpr" { print $10 }')
-grep -qx "$fingerprint" <<< "$key_fingerprints" || fail "Imported key $fingerprint is not the published key."
+grep -Fxq -- "$fingerprint" <<< "$key_fingerprints" || fail "Imported key $fingerprint is not the published key."
 
 # 2. Authenticate each embedded signature over appimagetool's normalized
 # digest, using only the published public key. Never execute the AppImage.
