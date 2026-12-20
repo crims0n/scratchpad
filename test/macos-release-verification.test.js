@@ -41,6 +41,57 @@ test("macOS verification requires a successful, enabled Gatekeeper status", { sk
   }
 });
 
+test("macOS verification requires successful entitlement inspection and an entitlement-free app", { skip: process.platform === "win32" }, () => {
+  const root = mkdtempSync(join(tmpdir(), "scratchpad-entitlements-"));
+  try {
+    const app = join(root, "Fixture.app");
+    mkdirSync(join(app, "Contents", "MacOS"), { recursive: true });
+    writeFileSync(join(app, "Contents", "Info.plist"), "fixture plist");
+    const fake = (name, body) => writeFileSync(join(root, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    fake("Fixture.app/Contents/MacOS/fixture", `
+if [ "$#" -eq 2 ]; then
+  echo 'Usage: scratchpad --mcp-stdio'
+  exit 2
+fi
+echo 'enable agent access'
+exit 1`);
+    fake("spctl", `
+if [ "$1" = --status ]; then
+  echo 'assessments enabled'
+else
+  echo 'source=Notarized Developer ID'
+fi`);
+    fake("codesign", `
+if [ "$2" = --entitlements ]; then
+  printf '%s' "$TEST_ENTITLEMENTS"
+  if [ "$TEST_INSPECTION_STATUS" -ne 0 ]; then echo 'fixture inspection error' >&2; fi
+  exit "$TEST_INSPECTION_STATUS"
+fi
+printf 'Timestamp=fixture\\nflags=0x10000(runtime)\\nTeamIdentifier=B62UYUQ6C3\\n' >&2`);
+    fake("xcrun", "exit 0");
+    fake("plutil", "echo fixture");
+    fake("lipo", "echo 'arm64 x86_64'");
+    fake("arch", "exit 1");
+
+    for (const [status, entitlements, expectedStatus, output] of [
+      ["1", "", 1, /Could not read entitlements.*fixture inspection error/s],
+      ["0", "<plist><dict><key>com.apple.security.app-sandbox</key><true/></dict></plist>", 1, /unexpected entitlements/],
+      ["0", "", 0, /All macOS artifacts verified/]
+    ]) {
+      const result = spawnSync("bash", [script, "--team", "B62UYUQ6C3", app], {
+        encoding: "utf8", env: { ...process.env, PATH: `${root}${delimiter}${process.env.PATH}`,
+          GITHUB_ACTIONS: "false", TEST_INSPECTION_STATUS: status, TEST_ENTITLEMENTS: entitlements }
+      });
+      assert.ifError(result.error);
+      assert.equal(result.status, expectedStatus, result.stdout + result.stderr);
+      assert.match(result.stdout + result.stderr, output);
+      assert.equal(result.stdout.includes("runs under hardened runtime"), expectedStatus === 0);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("macOS release verifies stapled assets after credential cleanup and records evidence on success", { skip: process.platform === "win32" }, () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "scratchpad-finalize-macos-")));
   try {
