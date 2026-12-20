@@ -479,7 +479,7 @@ const mcpWriter = createMcpWriter({
       populateSecondaryNoteSelect();
       if (isFindResultsOpen && isFindAllNotesMode) renderFindResults();
       if (isFindBarOpen) runFind({ preserveActive: true, selectActive: false });
-      if (!isCreatingFolder && editingFolderId === null) renderNoteList(searchInput.value);
+      requestSidebarRefresh();
     } catch (error) {
       console.error("Could not render MCP note change", error);
     }
@@ -490,7 +490,7 @@ const mcpWriter = createMcpWriter({
     triggerSavingState();
     scheduleMcpSnapshotUpdate();
     try {
-      if (!isCreatingFolder && editingFolderId === null) renderNoteList(searchInput.value);
+      requestSidebarRefresh();
       populateSecondaryNoteSelect();
     } catch (error) {
       console.error("Could not render MCP folder rename", error);
@@ -530,9 +530,8 @@ const mcpWriter = createMcpWriter({
     }
     if (folder) folders = [...folders, folder];
     try {
-      // Let an in-progress sidebar rename/create finish without replacing its
-      // input. That action's normal render will reveal the new items.
-      if (!isCreatingFolder && editingFolderId === null) renderNoteList(searchInput.value);
+      // Let an in-progress sidebar rename/create or drag finish before redrawing.
+      requestSidebarRefresh();
       populateSecondaryNoteSelect();
     } catch (error) {
       // Persistence succeeded; a rendering failure must not make retries create
