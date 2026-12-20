@@ -624,17 +624,30 @@ async fn relay_stdio(
     mut output: impl AsyncWrite + Unpin,
 ) -> std::io::Result<()> {
     let (mut reader, mut writer) = stream.into_split();
-    tokio::select! {
-        result = tokio::io::copy(&mut input, &mut writer) => result.map(|_| ()),
-        result = async {
-            let mut buffer = [0u8; 8192];
-            loop {
-                let count = reader.read(&mut buffer).await?;
-                if count == 0 { return Ok(()); }
-                output.write_all(&buffer[..count]).await?;
-                output.flush().await?;
+    let replies = async {
+        let mut buffer = [0u8; 8192];
+        loop {
+            let count = reader.read(&mut buffer).await?;
+            if count == 0 {
+                return Ok(());
             }
-        } => result,
+            output.write_all(&buffer[..count]).await?;
+            output.flush().await?;
+        }
+    };
+    tokio::pin!(replies);
+
+    tokio::select! {
+        result = &mut replies => result,
+        result = async {
+            tokio::io::copy(&mut input, &mut writer).await?;
+            writer.shutdown().await
+        } => {
+            result?;
+            // Stdin EOF closes only the request stream. Keep draining stdout
+            // while the editor finishes and closes its side of the connection.
+            replies.await
+        }
     }
 }
 
@@ -2220,6 +2233,36 @@ mod tests {
         .await
         .unwrap()
         .unwrap();
+        cancellation.cancel();
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn stdio_relay_drains_final_reply_after_client_eof() {
+        let (address, _, cancellation, server) = start_test_server().await;
+        let stream = connect_to_editor(address, &TEST_SECRET).await.unwrap();
+        let request = serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/list",
+            "params": {"_meta": {
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientInfo": {"name": "stdio-test", "version": "1"},
+                "io.modelcontextprotocol/clientCapabilities": {}
+            }}
+        });
+        let input = format!("{request}\n");
+        let mut output = Vec::new();
+        tokio::time::timeout(
+            CONNECTION_TIMEOUT,
+            relay_stdio(stream, input.as_bytes(), &mut output),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        let reply: serde_json::Value = serde_json::from_slice(&output)
+            .expect("the last request should receive a complete reply");
+        assert_eq!(reply["id"], 1);
+        assert_eq!(reply["result"]["tools"].as_array().unwrap().len(), 13);
         cancellation.cancel();
         server.await.unwrap();
     }
