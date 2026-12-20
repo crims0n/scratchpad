@@ -461,6 +461,9 @@ const mcpWriter = createMcpWriter({
         editor.scrollTop = scrollTop;
         editor.scrollLeft = scrollLeft;
       }
+      if (operation === "append_to_note" && (activeNoteId === note.id || secondaryNoteId === note.id)) {
+        scheduleNoteComparisonRefresh();
+      }
       if (activeNoteId === note.id) {
         if (operation === "rename_note") noteTitleInput.value = note.title;
         updateMarkdownPreview();
@@ -468,6 +471,7 @@ const mcpWriter = createMcpWriter({
         primaryEditorRenderScheduler.schedule();
       }
       if (secondaryNoteId === note.id) {
+        if (operation === "rename_note") secondaryNoteTitle.value = note.title;
         updateSecondaryMarkdownPreview();
         secondaryEditorRenderScheduler.schedule();
       }
@@ -654,7 +658,7 @@ function applyNoteDeletion(note) {
   triggerSavingState();
   try {
     refreshTrashUi();
-    renderNoteList(searchInput.value);
+    requestSidebarRefresh();
     if (deletedPrimary) {
       loadActiveNote();
     } else {
@@ -677,7 +681,7 @@ function applyFolderDeletion(folder) {
   triggerSavingState();
   try {
     persistCollapsedFolders();
-    renderNoteList(searchInput.value);
+    requestSidebarRefresh();
     populateSecondaryNoteSelect();
   } catch (error) {
     console.error("Could not render folder deletion", error);
