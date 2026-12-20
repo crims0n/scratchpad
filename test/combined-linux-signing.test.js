@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -82,6 +82,20 @@ test("Linux handoffs authenticate embedded AppImages and one four-package checks
     assert.throws(() => execFileSync("bash", [join(scripts, "sign-linux-release.sh"), publicKey,
       "--assets-dir", assets, ...args], { stdio: "pipe", env: { ...env, VERIFICATION_EVIDENCE_PATH: join(root, "invalid.json") } }),
       /requires both architectures|requires one stable architecture/);
+  }
+  for (const [candidate, status, diagnostic] of [
+    ["A".repeat(39), 2, /40 uppercase hexadecimal characters/],
+    ["a".repeat(40), 2, /40 uppercase hexadecimal characters/],
+    ["Z".repeat(40), 2, /40 uppercase hexadecimal characters/],
+    ["0".repeat(40), 1, /is not the published key/]
+  ]) {
+    const result = spawnSync("bash", [join(scripts, "sign-linux-release.sh"), publicKey,
+      "--assets-dir", assets, "--architecture", "all"], {
+      encoding: "utf8", env: { ...env, SIGNING_KEY_FINGERPRINT: candidate }
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, status, result.stdout + result.stderr);
+    assert.match(result.stdout + result.stderr, diagnostic);
   }
   assert.equal((await readdir(assets)).length, 4, "build jobs must not create competing checksum files");
   const handoffEnv = { ...env, RELEASE_ASSETS_DIR: assets, VERIFICATION_EVIDENCE_DIR: records };
