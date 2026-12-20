@@ -69,12 +69,38 @@ impl Default for Snapshot {
 type SharedSnapshot = Arc<RwLock<Snapshot>>;
 
 // Requests go to the editor, which owns the live collection and persistence queue.
-// A response timeout is deliberately an unknown outcome: retry the same requestId.
+// Once dispatched, a missing response leaves the outcome unknown. Retry the same requestId.
 #[derive(Debug)]
 struct WriteBridge {
     app: RwLock<Option<tauri::AppHandle>>,
     permissions: RwLock<HashSet<String>>,
     pending: std::sync::Mutex<HashMap<String, tokio::sync::oneshot::Sender<serde_json::Value>>>,
+}
+
+struct PendingWrite {
+    writes: Arc<WriteBridge>,
+    ticket: String,
+    receiver: tokio::sync::oneshot::Receiver<serde_json::Value>,
+}
+
+impl PendingWrite {
+    async fn wait(mut self, cancellation: &CancellationToken) -> Option<serde_json::Value> {
+        tokio::select! {
+            biased;
+            result = tokio::time::timeout(std::time::Duration::from_secs(30), &mut self.receiver) => {
+                result.ok().and_then(Result::ok)
+            }
+            _ = cancellation.cancelled() => None,
+        }
+    }
+}
+
+impl Drop for PendingWrite {
+    fn drop(&mut self) {
+        if let Ok(mut pending) = self.writes.pending.lock() {
+            pending.remove(&self.ticket);
+        }
+    }
 }
 
 #[derive(Clone, Serialize)]
@@ -316,27 +342,37 @@ pub(crate) async fn start_mcp_server(
 
 #[tauri::command]
 pub(crate) async fn stop_mcp_server(state: tauri::State<'_, McpState>) -> Result<(), String> {
-    {
-        let snapshot = state.snapshot.read().map_err(|e| e.to_string())?;
-        *snapshot
-            .writes
-            .permissions
-            .write()
-            .map_err(|e| e.to_string())? = HashSet::new();
-    }
-    let server = state.running.lock().await.take();
-    if let Some(server) = server {
-        server.cancellation.cancel();
-        let mut task = server.task;
-        if tokio::time::timeout(std::time::Duration::from_secs(2), &mut task)
-            .await
-            .is_err()
+    state.stop().await
+}
+
+impl McpState {
+    async fn stop(&self) -> Result<(), String> {
+        // Keep a new start from granting access until the old server has stopped.
+        let mut running = self.running.lock().await;
         {
-            task.abort();
-            let _ = task.await;
+            let snapshot = self.snapshot.read().map_err(|e| e.to_string())?;
+            let mut permissions = snapshot
+                .writes
+                .permissions
+                .write()
+                .map_err(|e| e.to_string())?;
+            let mut pending = snapshot.writes.pending.lock().map_err(|e| e.to_string())?;
+            permissions.clear();
+            pending.clear();
         }
+        if let Some(server) = running.take() {
+            server.cancellation.cancel();
+            let mut task = server.task;
+            if tokio::time::timeout(std::time::Duration::from_secs(2), &mut task)
+                .await
+                .is_err()
+            {
+                task.abort();
+                let _ = task.await;
+            }
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 // The editor owns the live snapshot. Each headless invocation relays its stdio
@@ -1174,6 +1210,7 @@ impl ScratchpadServer {
         &self,
         operation: &'static str,
         arguments: serde_json::Value,
+        cancellation: CancellationToken,
     ) -> Result<CallToolResult, McpError> {
         let (writes, collection_id) =
             self.with_snapshot(|s| (s.writes.clone(), s.collection_id.clone()))?;
@@ -1259,46 +1296,55 @@ impl ScratchpadServer {
         let Some(app) = app else {
             return Ok(tool_error("The editor is unavailable".into()));
         };
-        let ticket = Uuid::new_v4().to_string();
-        let (sender, receiver) = tokio::sync::oneshot::channel();
-        {
-            let mut pending = writes
-                .pending
-                .lock()
+        let pending_write = {
+            // Recheck and dispatch while holding the same permission lock that
+            // stop uses to revoke access and clear pending tickets.
+            let permissions = writes
+                .permissions
+                .read()
                 .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-            if pending.len() >= 32 {
+            if cancellation.is_cancelled() || !permissions.contains(operation) {
                 return Ok(tool_error(
-                    "Too many pending writes; retry with the same requestId".into(),
+                    "Write cancelled or permission changed before dispatch".into(),
                 ));
             }
-            pending.insert(ticket.clone(), sender);
-        }
-        // The guard also cleans up if the client disconnects and cancels this future.
-        struct PendingGuard(Arc<WriteBridge>, String);
-        impl Drop for PendingGuard {
-            fn drop(&mut self) {
-                if let Ok(mut pending) = self.0.pending.lock() {
-                    pending.remove(&self.1);
+            let ticket = Uuid::new_v4().to_string();
+            let (sender, receiver) = tokio::sync::oneshot::channel();
+            {
+                let mut pending = writes
+                    .pending
+                    .lock()
+                    .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+                if pending.len() >= 32 {
+                    return Ok(tool_error(
+                        "Too many pending writes; retry with the same requestId".into(),
+                    ));
                 }
+                pending.insert(ticket.clone(), sender);
             }
-        }
-        let _guard = PendingGuard(writes, ticket.clone());
-        app.emit_to(
-            "main",
-            "mcp-write-request",
-            WriteEvent {
-                ticket,
-                operation,
-                arguments,
-            },
-        )
-        .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        match tokio::time::timeout(std::time::Duration::from_secs(30), receiver).await {
-            Ok(Ok(result)) if result["ok"] == true => successful_result(result),
-            Ok(Ok(result)) => Ok(tool_error(
+            let pending_write = PendingWrite {
+                writes: writes.clone(),
+                ticket: ticket.clone(),
+                receiver,
+            };
+            app.emit_to(
+                "main",
+                "mcp-write-request",
+                WriteEvent {
+                    ticket,
+                    operation,
+                    arguments,
+                },
+            )
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+            pending_write
+        };
+        match pending_write.wait(&cancellation).await {
+            Some(result) if result["ok"] == true => successful_result(result),
+            Some(result) => Ok(tool_error(
                 result["error"].as_str().unwrap_or("Write failed").into(),
             )),
-            _ => Ok(tool_error(
+            None => Ok(tool_error(
                 "Write outcome unknown; retry with the same requestId and arguments".into(),
             )),
         }
@@ -1325,11 +1371,13 @@ impl ScratchpadServer {
     async fn append_to_note(
         &self,
         Parameters(args): Parameters<AppendNoteArgs>,
+        cancellation: CancellationToken,
     ) -> Result<CallToolResult, McpError> {
         self.write(
             "append_to_note",
             serde_json::to_value(args)
                 .map_err(|e| McpError::internal_error(e.to_string(), None))?,
+            cancellation,
         )
         .await
     }
@@ -1345,11 +1393,13 @@ impl ScratchpadServer {
     async fn create_note(
         &self,
         Parameters(args): Parameters<CreateNoteArgs>,
+        cancellation: CancellationToken,
     ) -> Result<CallToolResult, McpError> {
         self.write(
             "create_note",
             serde_json::to_value(args)
                 .map_err(|e| McpError::internal_error(e.to_string(), None))?,
+            cancellation,
         )
         .await
     }
@@ -1365,11 +1415,13 @@ impl ScratchpadServer {
     async fn create_folder(
         &self,
         Parameters(args): Parameters<CreateFolderArgs>,
+        cancellation: CancellationToken,
     ) -> Result<CallToolResult, McpError> {
         self.write(
             "create_folder",
             serde_json::to_value(args)
                 .map_err(|e| McpError::internal_error(e.to_string(), None))?,
+            cancellation,
         )
         .await
     }
@@ -1385,11 +1437,13 @@ impl ScratchpadServer {
     async fn rename_note(
         &self,
         Parameters(args): Parameters<RenameNoteArgs>,
+        cancellation: CancellationToken,
     ) -> Result<CallToolResult, McpError> {
         self.write(
             "rename_note",
             serde_json::to_value(args)
                 .map_err(|e| McpError::internal_error(e.to_string(), None))?,
+            cancellation,
         )
         .await
     }
@@ -1405,11 +1459,13 @@ impl ScratchpadServer {
     async fn move_note(
         &self,
         Parameters(args): Parameters<MoveNoteArgs>,
+        cancellation: CancellationToken,
     ) -> Result<CallToolResult, McpError> {
         self.write(
             "move_note",
             serde_json::to_value(args)
                 .map_err(|e| McpError::internal_error(e.to_string(), None))?,
+            cancellation,
         )
         .await
     }
@@ -1425,11 +1481,13 @@ impl ScratchpadServer {
     async fn rename_folder(
         &self,
         Parameters(args): Parameters<RenameFolderArgs>,
+        cancellation: CancellationToken,
     ) -> Result<CallToolResult, McpError> {
         self.write(
             "rename_folder",
             serde_json::to_value(args)
                 .map_err(|e| McpError::internal_error(e.to_string(), None))?,
+            cancellation,
         )
         .await
     }
@@ -1445,11 +1503,13 @@ impl ScratchpadServer {
     async fn delete_note(
         &self,
         Parameters(args): Parameters<DeleteNoteArgs>,
+        cancellation: CancellationToken,
     ) -> Result<CallToolResult, McpError> {
         self.write(
             "delete_note",
             serde_json::to_value(args)
                 .map_err(|e| McpError::internal_error(e.to_string(), None))?,
+            cancellation,
         )
         .await
     }
@@ -1465,11 +1525,13 @@ impl ScratchpadServer {
     async fn delete_folder(
         &self,
         Parameters(args): Parameters<DeleteFolderArgs>,
+        cancellation: CancellationToken,
     ) -> Result<CallToolResult, McpError> {
         self.write(
             "delete_folder",
             serde_json::to_value(args)
                 .map_err(|e| McpError::internal_error(e.to_string(), None))?,
+            cancellation,
         )
         .await
     }
@@ -1838,6 +1900,7 @@ mod tests {
     async fn organization_tools_enforce_independent_permissions_and_validate_inputs() {
         let snapshot = Arc::new(RwLock::new(snapshot()));
         let server = ScratchpadServer::new(snapshot.clone());
+        let cancellation = CancellationToken::new();
         for (operation, args) in [
             (
                 "rename_note",
@@ -1853,7 +1916,7 @@ mod tests {
             ),
         ] {
             assert!(server
-                .write(operation, args.clone())
+                .write(operation, args.clone(), cancellation.clone())
                 .await
                 .unwrap()
                 .is_error
@@ -1865,16 +1928,25 @@ mod tests {
             }
             let mut invalid = args.clone();
             invalid["expectedRevision"] = serde_json::json!("");
-            assert!(server.write(operation, invalid).await.is_err());
+            assert!(server
+                .write(operation, invalid, cancellation.clone())
+                .await
+                .is_err());
             let mut invalid = args.clone();
             invalid[match operation {
                 "rename_note" => "title",
                 "move_note" => "folderId",
                 _ => "name",
             }] = serde_json::json!(" ");
-            assert!(server.write(operation, invalid).await.is_err());
+            assert!(server
+                .write(operation, invalid, cancellation.clone())
+                .await
+                .is_err());
             // Valid arguments reach the editor boundary, rather than a validation error.
-            let result = server.write(operation, args).await.unwrap();
+            let result = server
+                .write(operation, args, cancellation.clone())
+                .await
+                .unwrap();
             assert!(serde_json::to_string(&result)
                 .unwrap()
                 .contains("editor is unavailable"));
@@ -1887,6 +1959,67 @@ mod tests {
                 .unwrap()
                 .clear();
         }
+    }
+
+    #[tokio::test]
+    async fn cancelled_write_releases_its_pending_ticket() {
+        let writes = Arc::new(WriteBridge::default());
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        writes
+            .pending
+            .lock()
+            .unwrap()
+            .insert("write".into(), sender);
+        let pending = PendingWrite {
+            writes: writes.clone(),
+            ticket: "write".into(),
+            receiver,
+        };
+        let cancellation = CancellationToken::new();
+        let (result, ()) = tokio::time::timeout(CONNECTION_TIMEOUT, async {
+            tokio::join!(pending.wait(&cancellation), async {
+                tokio::task::yield_now().await;
+                cancellation.cancel();
+            })
+        })
+        .await
+        .unwrap();
+
+        assert!(result.is_none());
+        assert!(writes.pending.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn stopping_revokes_permissions_and_releases_pending_writes() {
+        let state = McpState::default();
+        let writes = state.snapshot.read().unwrap().writes.clone();
+        let (sender, mut receiver) = tokio::sync::oneshot::channel();
+        writes
+            .pending
+            .lock()
+            .unwrap()
+            .insert("write".into(), sender);
+        let cancellation = CancellationToken::new();
+        let stop_requested = cancellation.clone();
+        let task = tokio::spawn(async move { stop_requested.cancelled().await });
+        *state.running.lock().await = Some(RunningServer {
+            cancellation: cancellation.clone(),
+            task,
+            connection: McpConnectionInfo {
+                command: "scratchpad".into(),
+                args: vec!["--mcp-stdio".into()],
+            },
+        });
+
+        state.stop().await.unwrap();
+        assert!(cancellation.is_cancelled());
+        assert!(state.running.lock().await.is_none());
+        assert!(writes.permissions.read().unwrap().is_empty());
+        assert!(writes.pending.lock().unwrap().is_empty());
+        assert_eq!(
+            receiver.try_recv().unwrap_err(),
+            tokio::sync::oneshot::error::TryRecvError::Closed
+        );
     }
 
     #[test]

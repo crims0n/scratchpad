@@ -390,6 +390,7 @@ let syntaxHighlightingEnabled = DEFAULT_SYNTAX_HIGHLIGHTING;
 let editorLineNumbersEnabled = DEFAULT_EDITOR_LINE_NUMBERS;
 let previewHighlightsRendered = false;
 let isMcpEnabled = false;
+let mcpAccessGeneration = 0;
 const MCP_READ_TOOLS = ["list_folders", "list_notes", "search_notes", "get_note", "list_trash"];
 const MCP_WRITE_TOOLS = ["create_note", "create_folder", "append_to_note", "rename_note", "move_note", "rename_folder", "delete_note", "delete_folder"];
 const defaultMcpPermissions = () => Object.fromEntries([...MCP_READ_TOOLS.map(tool => [tool, true]), ...MCP_WRITE_TOOLS.map(tool => [tool, false])]);
@@ -437,6 +438,7 @@ const mcpWriter = createMcpWriter({
   state: () => ({
     permissions: Object.fromEntries(Object.entries(mcpPermissions).map(([tool, allowed]) => [tool, isMcpEnabled && allowed])),
     switching: isCollectionMutationBlocked(),
+    accessGeneration: mcpAccessGeneration,
     collectionId: mcpCollectionId, dbPath: activeDbPath, notes, folders, trash, editingFolderId
   }),
   uuid: () => window.crypto.randomUUID(),
@@ -2393,8 +2395,8 @@ async function toggleMcpAccess() {
     if (isMcpEnabled) {
       if (isMcpConfigModalOpen) closeMcpConfigModal();
       mcpPermissions = Object.fromEntries(Object.keys(mcpPermissions).map(tool => [tool, false]));
-      await dbSaveQueue;
       await invoke("stop_mcp_server");
+      mcpAccessGeneration++;
       cancelScheduledMcpSnapshotUpdates();
       isMcpEnabled = false;
       mcpConnectionInfo = null;
