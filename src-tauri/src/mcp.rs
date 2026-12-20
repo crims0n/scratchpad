@@ -838,22 +838,20 @@ fn page_size(limit: Option<u32>, maximum: u32, default: u32) -> Result<u32, McpE
 }
 
 fn preview(content: &str) -> String {
-    let flattened: String = content
-        .chars()
+    // Trimming before flattening is equivalent because CR, LF, and space are whitespace.
+    let mut characters = content.trim().chars();
+    let mut preview: String = characters
+        .by_ref()
+        .take(PREVIEW_CHARS)
         .map(|character| match character {
             '\n' | '\r' => ' ',
             other => other,
         })
         .collect();
-    let trimmed = flattened.trim();
-    if trimmed.chars().count() <= PREVIEW_CHARS {
-        trimmed.to_string()
-    } else {
-        format!(
-            "{}…",
-            trimmed.chars().take(PREVIEW_CHARS).collect::<String>()
-        )
+    if characters.next().is_some() {
+        preview.push('…');
     }
+    preview
 }
 
 fn next_offset(total: usize, offset: u32, limit: u32) -> Option<u32> {
@@ -1893,6 +1891,25 @@ mod tests {
         let search = search_notes_data(&snapshot, "CAFÉ", &FolderFilter::All, 50, 0);
         assert_eq!(search.notes.len(), 1);
         assert_eq!(search.notes[0].id, "one");
+    }
+
+    #[test]
+    fn preview_preserves_whitespace_and_unicode_truncation() {
+        assert_eq!(preview(" \r\n\t\u{2003}"), "");
+        assert_eq!(
+            preview("\u{2003}café\r\n日本\t語\n🙂\u{a0}"),
+            "café  日本\t語 🙂"
+        );
+
+        let exact = "🙂".repeat(PREVIEW_CHARS);
+        assert_eq!(preview(&format!("\n{exact}\r\n\u{2003}")), exact);
+
+        let before_break = "é".repeat(PREVIEW_CHARS - 1);
+        let body = "rest of the note\n".repeat(10_000);
+        assert_eq!(
+            preview(&format!("\t{before_break}\r\n{body}")),
+            format!("{before_break} …")
+        );
     }
 
     #[test]
