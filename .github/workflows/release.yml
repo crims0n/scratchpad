@@ -310,7 +310,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node scripts/release-verification.mjs windows $setup[0] $msi[0]
 
-      - name: Notarize and verify macOS release
+      - name: Notarize macOS disk image
         if: matrix.platform == 'macos-latest'
         env:
           MACOS_SIGNING_IDENTITY: ${{ steps.macos_signing.outputs.identity }}
@@ -319,14 +319,28 @@ jobs:
           APPLE_API_ISSUER: ${{ vars.APPLE_API_ISSUER }}
           APPLE_API_KEY: ${{ vars.APPLE_API_KEY }}
           APPLE_API_KEY_PATH: ${{ steps.macos_signing.outputs.api_key_path }}
-          VERIFICATION_EVIDENCE_PATH: ${{ runner.temp }}/release-verification/${{ matrix.release_platform }}-${{ matrix.architecture }}.json
         run: scripts/finalize-macos-release.sh --assets-dir "$RUNNER_TEMP/release-assets"
 
-      - name: Remove macOS signing keychain
+      - name: Remove macOS signing credentials
         if: always() && matrix.platform == 'macos-latest'
         run: |
-          security delete-keychain "$RUNNER_TEMP/scratchpad-signing.keychain-db" 2>/dev/null || true
-          rm -rf "$RUNNER_TEMP/private_keys" "$RUNNER_TEMP/developer-id.p12"
+          cleanup_status=0
+          keychain="$RUNNER_TEMP/scratchpad-signing.keychain-db"
+          if [[ -e "$keychain" ]]; then
+            security delete-keychain "$keychain" || cleanup_status=1
+          fi
+          rm -rf "$RUNNER_TEMP/private_keys" "$RUNNER_TEMP/developer-id.p12" || cleanup_status=1
+          exit "$cleanup_status"
+
+      - name: Verify macOS release and record evidence
+        if: matrix.platform == 'macos-latest'
+        env:
+          MACOS_SIGNING_TEAM_ID: ${{ steps.macos_signing.outputs.team_id }}
+          VERIFICATION_EVIDENCE_PATH: ${{ runner.temp }}/release-verification/${{ matrix.release_platform }}-${{ matrix.architecture }}.json
+        run: |
+          asset_prefix="$RUNNER_TEMP/release-assets/Scratchpad_${RELEASE_VERSION}_universal"
+          scripts/verify-macos-release.sh --team "$MACOS_SIGNING_TEAM_ID" "$asset_prefix.dmg" "$asset_prefix.app.tar.gz"
+          node scripts/release-verification.mjs macos "$asset_prefix.dmg" "$asset_prefix.app.tar.gz"
 
       - name: Inspect native Linux package payloads
         if: matrix.release_platform == 'linux'
