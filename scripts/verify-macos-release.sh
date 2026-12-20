@@ -108,7 +108,8 @@ verify_app() {
   done
 
   # Scratchpad needs no entitlements; any that appear must be reviewed first.
-  entitlements=$(codesign --display --entitlements - --xml "$app" 2>/dev/null || true)
+  entitlements=$(codesign --display --entitlements - --xml "$app") \
+    || fail "Could not read entitlements for $app."
   if grep -q "<key>" <<< "$entitlements"; then
     fail "$app has unexpected entitlements: $entitlements"
   fi
