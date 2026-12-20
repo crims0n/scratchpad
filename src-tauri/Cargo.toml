@@ -27,7 +27,7 @@ getrandom = "0.4"
 hmac = "0.13"
 reqwest = { version = "0.13", default-features = false, features = ["rustls"], optional = true }
 semver = "1"
-rmcp = { version = "3.2", default-features = false, features = ["server", "macros", "schemars", "transport-io"] }
+rmcp = { version = "3.15", default-features = false, features = ["server", "macros", "schemars", "transport-io"] }
 schemars = "1"
 tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
