@@ -6,14 +6,11 @@ use std::sync::{Arc, RwLock};
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
-    CallToolResult, ClientJsonRpcMessage, ClientRequest, ContentBlock, EmptyResult, GetMeta,
-    Implementation, ProtocolVersion, ServerCapabilities, ServerConfig, ServerJsonRpcMessage,
-    ServerResult, SubscriptionFilter,
+    CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig,
+    SubscriptionFilter,
 };
-use rmcp::transport::{async_rw::AsyncRwTransport, Transport};
-use rmcp::{
-    tool, tool_handler, tool_router, ErrorData as McpError, RoleServer, ServerHandler, ServiceExt,
-};
+use rmcp::transport::async_rw::AsyncRwTransport;
+use rmcp::{tool, tool_handler, tool_router, ErrorData as McpError, ServerHandler, ServiceExt};
 use serde::{Deserialize, Deserializer, Serialize};
 use tauri::{Emitter, Manager};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -449,155 +446,14 @@ fn should_retry_accept(error: &std::io::Error) -> bool {
 
 async fn serve_mcp_connection(stream: TcpStream, snapshot: SharedSnapshot, ct: CancellationToken) {
     let (reader, writer) = stream.into_split();
-    let mut transport = AsyncRwTransport::new_server(BoundedMessageReader::new(reader), writer);
-    let first = loop {
-        let message = tokio::select! {
-            message = transport.receive() => message,
-            _ = ct.cancelled() => return,
-        };
-        let Some(message) = message else { return };
-        // Legacy clients may ping before initialize. Answer these without
-        // committing to either the legacy or per-request metadata lifecycle.
-        if let ClientJsonRpcMessage::Request(request) = &message {
-            if matches!(request.request, ClientRequest::PingRequest(_)) {
-                if transport
-                    .send(ServerJsonRpcMessage::response(
-                        ServerResult::EmptyResult(EmptyResult {}),
-                        request.id.clone(),
-                    ))
-                    .await
-                    .is_err()
-                {
-                    return;
-                }
-                continue;
-            }
-        }
-        break message;
-    };
-    let legacy = matches!(&first, ClientJsonRpcMessage::Request(request)
-        if matches!(request.request, ClientRequest::InitializeRequest(_)));
-    let transport = PrefetchedTransport {
-        first: Some(first),
-        inner: transport,
-        require_metadata: !legacy,
-    };
-    let server = ScratchpadServer::new(snapshot);
-    let service = if legacy {
-        let Ok(service) = server.serve_with_ct(transport, ct).await else {
-            return;
-        };
-        service
-    } else {
-        // The SDK negotiation path can await the first handler before polling its
-        // outgoing channel. A long-lived subscriptions/listen deadlocks there.
-        // Start the SDK service loop directly for metadata-based clients; it
-        // validates each request and can emit the initial acknowledgment.
-        rmcp::service::serve_directly_with_ct(server, transport, None, ct)
-    };
-    let _ = service.waiting().await;
-}
-
-struct PrefetchedTransport<T> {
-    first: Option<ClientJsonRpcMessage>,
-    inner: T,
-    require_metadata: bool,
-}
-
-impl<T: Transport<RoleServer>> Transport<RoleServer> for PrefetchedTransport<T> {
-    type Error = T::Error;
-
-    fn send(
-        &mut self,
-        message: ServerJsonRpcMessage,
-    ) -> impl std::future::Future<Output = Result<(), Self::Error>> + Send + 'static {
-        self.inner.send(message)
-    }
-
-    async fn receive(&mut self) -> Option<ClientJsonRpcMessage> {
-        loop {
-            let message = if let Some(first) = self.first.take() {
-                first
-            } else {
-                self.inner.receive().await?
-            };
-            // serve_directly supports legacy sessions too, so it does not
-            // enforce the metadata lifecycle itself. Keep that boundary here.
-            if self.require_metadata {
-                if let ClientJsonRpcMessage::Request(request) = &message {
-                    let missing = request
-                        .request
-                        .get_meta()
-                        .missing_required_keys(&ProtocolVersion::V_2026_07_28);
-                    if !missing.is_empty() {
-                        let error = McpError::invalid_params(
-                            format!(
-                                "Request metadata is missing or invalid: {}",
-                                missing.join(", ")
-                            ),
-                            None,
-                        );
-                        self.inner
-                            .send(ServerJsonRpcMessage::error(error, Some(request.id.clone())))
-                            .await
-                            .ok()?;
-                        continue;
-                    }
-                }
-            }
-            return Some(message);
-        }
-    }
-
-    async fn close(&mut self) -> Result<(), Self::Error> {
-        self.inner.close().await
-    }
-}
-
-// Keep the SDK's protocol/error handling while bounding its line buffer,
-// including malicious input that never supplies a newline.
-struct BoundedMessageReader<R> {
-    inner: R,
-    line_bytes: usize,
-}
-
-impl<R> BoundedMessageReader<R> {
-    fn new(inner: R) -> Self {
-        Self {
-            inner,
-            line_bytes: 0,
-        }
-    }
-}
-
-impl<R: AsyncRead + Unpin> AsyncRead for BoundedMessageReader<R> {
-    fn poll_read(
-        self: std::pin::Pin<&mut Self>,
-        context: &mut std::task::Context<'_>,
-        buffer: &mut tokio::io::ReadBuf<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-        let this = self.get_mut();
-        let before = buffer.filled().len();
-        match std::pin::Pin::new(&mut this.inner).poll_read(context, buffer) {
-            std::task::Poll::Ready(Ok(())) => {
-                for byte in &buffer.filled()[before..] {
-                    if *byte == b'\n' {
-                        this.line_bytes = 0;
-                    } else {
-                        this.line_bytes += 1;
-                        if this.line_bytes > MAX_REQUEST_BYTES {
-                            buffer.set_filled(before);
-                            return std::task::Poll::Ready(Err(std::io::Error::new(
-                                std::io::ErrorKind::InvalidData,
-                                "MCP request exceeds 256 KiB",
-                            )));
-                        }
-                    }
-                }
-                std::task::Poll::Ready(Ok(()))
-            }
-            other => other,
-        }
+    // The SDK counts the newline in its limit. Keep the existing payload limit.
+    let transport =
+        AsyncRwTransport::new_server(reader, writer).with_max_line_length(MAX_REQUEST_BYTES + 1);
+    if let Ok(service) = ScratchpadServer::new(snapshot)
+        .serve_with_ct(transport, ct)
+        .await
+    {
+        let _ = service.waiting().await;
     }
 }
 
@@ -2134,23 +1990,43 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn request_limit_applies_per_line_and_rejects_unterminated_input() {
-        let mut reader = BoundedMessageReader::new(&b"abc\ndef\n"[..]);
-        let mut content = String::new();
-        reader.read_to_string(&mut content).await.unwrap();
-        assert_eq!(content, "abc\ndef\n");
-        assert_eq!(reader.line_bytes, 0);
+    async fn request_limit_applies_per_line_and_discards_incomplete_input() {
+        let (address, _, cancellation, server) = start_test_server().await;
+        let stream = connect_to_editor(address, &TEST_SECRET).await.unwrap();
+        let mut client = BufReader::new(stream);
 
-        let oversized = vec![b'x'; MAX_REQUEST_BYTES + 1];
-        let mut reader = BoundedMessageReader::new(oversized.as_slice());
-        assert_eq!(
-            reader
-                .read_to_end(&mut Vec::new())
-                .await
-                .unwrap_err()
-                .kind(),
-            std::io::ErrorKind::InvalidData
-        );
+        for (id, size) in [
+            (1, MAX_REQUEST_BYTES),
+            (2, MAX_REQUEST_BYTES + 1),
+            (3, MAX_REQUEST_BYTES),
+        ] {
+            let mut line = format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"ping"}}"#).into_bytes();
+            line.resize(size, b' ');
+            line.push(b'\n');
+            client.write_all(&line).await.unwrap();
+            let reply = receive_json(&mut client).await;
+            assert_eq!(reply["id"], id);
+            if size > MAX_REQUEST_BYTES {
+                assert_eq!(reply["error"]["code"], -32600);
+            } else {
+                assert_eq!(reply["result"], serde_json::json!({}));
+            }
+        }
+
+        client
+            .write_all(br#"{"jsonrpc":"2.0","id":4,"method":"ping"}"#)
+            .await
+            .unwrap();
+        client.shutdown().await.unwrap();
+        let mut trailing = Vec::new();
+        tokio::time::timeout(CONNECTION_TIMEOUT, client.read_to_end(&mut trailing))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(trailing.is_empty());
+
+        cancellation.cancel();
+        server.await.unwrap();
     }
 
     #[tokio::test]
@@ -2396,6 +2272,69 @@ mod tests {
             .expect("the last request should receive a complete reply");
         assert_eq!(reply["id"], 1);
         assert_eq!(reply["result"]["tools"].as_array().unwrap().len(), 13);
+        cancellation.cancel();
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn discovery_allows_legacy_initialization_on_the_same_connection() {
+        let (address, _, cancellation, server) = start_test_server().await;
+        let stream = connect_to_editor(address, &TEST_SECRET).await.unwrap();
+        let mut client = BufReader::new(stream);
+
+        send_json(
+            &mut client,
+            serde_json::json!({
+                "jsonrpc": "2.0", "id": 1, "method": "server/discover",
+                "params": {"_meta": {
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                    "io.modelcontextprotocol/clientInfo": {"name": "fallback-test", "version": "1"},
+                    "io.modelcontextprotocol/clientCapabilities": {}
+                }}
+            }),
+        )
+        .await;
+        let discovery = receive_json(&mut client).await;
+        assert_eq!(discovery["id"], 1);
+        assert!(discovery["result"]["supportedVersions"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("2025-06-18")));
+
+        send_json(
+            &mut client,
+            serde_json::json!({
+                "jsonrpc": "2.0", "id": 2, "method": "initialize",
+                "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+                    "clientInfo": {"name": "fallback-test", "version": "1"}}
+            }),
+        )
+        .await;
+        let initialized = receive_json(&mut client).await;
+        assert_eq!(initialized["id"], 2);
+        assert_eq!(
+            initialized["result"]["protocolVersion"], "2025-06-18",
+            "{initialized}"
+        );
+
+        send_json(
+            &mut client,
+            serde_json::json!({
+                "jsonrpc": "2.0", "method": "notifications/initialized"
+            }),
+        )
+        .await;
+        send_json(
+            &mut client,
+            serde_json::json!({
+                "jsonrpc": "2.0", "id": 3, "method": "tools/list"
+            }),
+        )
+        .await;
+        let tools = receive_json(&mut client).await;
+        assert_eq!(tools["id"], 3);
+        assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 13);
+
         cancellation.cancel();
         server.await.unwrap();
     }
