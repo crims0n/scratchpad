@@ -63,6 +63,9 @@ export function createMcpWriter(adapter) {
     if (!receipt.promise) {
       receipt.promise = adapter.enqueue(async () => {
         const current = checkAccess(args, operation);
+        if (current.accessGeneration !== state.accessGeneration) {
+          throw new Error("Agent access changed while the write was queued; retry the request");
+        }
         if (deleting) {
           if (!receipt.applied) {
             const item = (changingFolder ? current.folders : current.notes).find(item => item.id === (changingFolder ? args.folderId : args.noteId));
