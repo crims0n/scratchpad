@@ -17,7 +17,7 @@ test("capabilities assign separate permission groups to local editor and print w
   assert.equal(print.remote, undefined);
 });
 
-test("CSP forbids embedded frames, forms, objects and base URL changes", async () => {
+test("CSP forbids inline code, embedded frames, forms, objects and base URL changes", async () => {
   const config = JSON.parse(await read("tauri.conf.json"));
   const directives = new Map(config.app.security.csp.split(";").map(value => value.trim().split(/\s+(.*)/s).slice(0, 2)));
   for (const directive of ["base-uri", "form-action", "object-src", "frame-src"]) {
@@ -25,4 +25,7 @@ test("CSP forbids embedded frames, forms, objects and base URL changes", async (
   }
   assert.equal(directives.get("connect-src"), "ipc: http://ipc.localhost");
   assert.equal(directives.get("img-src"), "'self' data:");
+  // Inline scripts and style attributes are blocked; see inline-styles.test.js.
+  assert.equal(directives.get("script-src"), "'self'");
+  assert.equal(directives.get("style-src"), "'self'");
 });
