@@ -6,13 +6,15 @@ The App Store workflow (`.github/workflows/appstore.yml`) builds Scratchpad for 
 
 1. In GitHub, open **Actions → App Store → Run workflow** on `main`.
 2. Leave **Upload** unticked to build, verify and validate the package with App Store Connect without sending it. Tick it to upload after validation.
-3. Approve the `appstore-signing` deployment when GitHub asks.
+3. After compilation finishes, approve the `appstore-signing` deployment when GitHub asks.
 
 The build number (`CFBundleVersion`) is the workflow run number, so it increases on every run as App Store Connect requires. The version comes from `src-tauri/tauri.conf.json`. Each run keeps the signed `.pkg` as an artifact for 14 days.
 
 ## What the script checks
 
-`scripts/appstore-package.sh` stops before building if any credential is missing or wrong. That covers each `.p12` holding a valid identity for team `B62UYUQ6C3`, and the provisioning profile being for `B62UYUQ6C3.io.github.crims0n.scratchpad` and unexpired. It builds a universal app with the `appstore` feature and `tauri.appstore.conf.json`, then `tauri.appstore-release.conf.json`. Before packaging, it fails unless the app:
+The build job compiles the universal executable with the `appstore` feature and `tauri.appstore.conf.json` followed by `tauri.appstore-release.conf.json`. The protected signing job runs on a separate runner, downloads the executable from the same run, and checks the artifact digest and both architectures.
+
+`scripts/appstore-package.sh` bundles the compiled executable after checking that each `.p12` holds a valid identity for team `B62UYUQ6C3` and that the provisioning profile is for `B62UYUQ6C3.io.github.crims0n.scratchpad` and unexpired. Before packaging, it verifies that the app:
 
 - has a valid signature and is sandboxed, with the App Store application identifier and the embedded profile;
 - has the expected bundle ID, version, build number, category, export compliance key and workspace sidecar document types;
