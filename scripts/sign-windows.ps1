@@ -46,10 +46,23 @@ $env:AZURE_FEDERATED_TOKEN_FILE = $tokenFile
 
 try {
   for ($attempt = 1; $attempt -le $attempts; $attempt++) {
-    $response = Invoke-RestMethod -UseBasicParsing `
-      -Uri "$tokenRequestUrl&audience=api%3A%2F%2FAzureADTokenExchange" `
-      -Headers @{ Authorization = "Bearer $tokenRequestToken" }
-    [IO.File]::WriteAllText($tokenFile, $response.value)
+    try {
+      $response = Invoke-RestMethod -UseBasicParsing -TimeoutSec 30 `
+        -Uri "$tokenRequestUrl&audience=api%3A%2F%2FAzureADTokenExchange" `
+        -Headers @{ Authorization = "Bearer $tokenRequestToken" }
+    } catch {
+      # Request errors may include response details. Keep credentials out of logs.
+      if ($attempt -eq $attempts) { throw "GitHub OIDC token request failed after $attempts attempts." }
+      Write-Host "GitHub OIDC token request failed on attempt $attempt of $attempts. Retrying."
+      Start-Sleep -Seconds (10 * $attempt)
+      continue
+    }
+
+    $token = $response.value
+    if ($token -isnot [string] -or [string]::IsNullOrWhiteSpace($token)) {
+      throw 'GitHub OIDC response did not contain a usable token.'
+    }
+    [IO.File]::WriteAllText($tokenFile, $token)
 
     & $signtool sign /v /fd SHA256 /tr $timestampUrl /td SHA256 /d $description `
       /dlib $dlib /dmdf $metadata $Path
