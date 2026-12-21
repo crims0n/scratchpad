@@ -77,7 +77,7 @@ test("the Linux verification guide publishes the same fingerprint", async () => 
 
 test("every stable release body links verification with the same fingerprint", async () => {
   const expected = await readPublishedFingerprint();
-  const workflow = await readFile(new URL("../.github/workflows/release.yml", import.meta.url), "utf8");
-  assert.ok(workflow.includes(`fingerprint \`${expected}\``), "update the release-body footer in release.yml");
-  assert.ok(workflow.includes("docs/verify-linux-downloads.md"));
+  const preparation = await readFile(new URL("../scripts/prepare-stable-release.mjs", import.meta.url), "utf8");
+  assert.ok(preparation.includes(`fingerprint \`${expected}\``), "update the release-body footer in prepare-stable-release.mjs");
+  assert.ok(preparation.includes("docs/verify-linux-downloads.md"));
 });

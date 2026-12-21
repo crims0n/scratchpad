@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import test from "node:test";
@@ -71,6 +71,55 @@ test("preparation checks availability then creates exactly one unpublished draft
     tag_name: "v1.0.0", name: "Scratchpad v1.0.0", body: input.body,
     draft: true, prerelease: false, target_commitish: commit, generate_release_notes: true
   } });
+});
+
+test("draft preparation reads the notes file and appends the Linux verification footer", { skip: process.platform === "win32" }, async t => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), "scratchpad-draft-notes-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const scripts = join(root, "scripts");
+  const configDir = join(root, "src-tauri");
+  await mkdir(scripts);
+  await mkdir(configDir);
+  for (const name of ["prepare-stable-release.mjs", "check-stable-release.mjs"]) {
+    await copyFile(new URL(`../scripts/${name}`, import.meta.url), join(scripts, name));
+  }
+  await writeFile(join(configDir, "tauri.conf.json"), JSON.stringify({ version: "1.0.0" }));
+  await writeFile(join(root, "gh"), '#!/bin/sh\nexec "$FIXTURE_NODE" "$FIXTURE_GH" "$@"\n', { mode: 0o755 });
+  await writeFile(join(root, "fixture-gh.mjs"), `
+import { readFileSync, writeFileSync } from "node:fs";
+if (process.argv.includes("--input")) {
+  const draft = JSON.parse(readFileSync(0, "utf8"));
+  writeFileSync(process.env.FIXTURE_DRAFT, JSON.stringify(draft), { flag: "wx" });
+  console.log(JSON.stringify({ ...draft, id: ${releaseId} }));
+} else {
+  console.log(process.argv.includes("--paginate") ? "[[]]" : "[]");
+}
+`);
+
+  const notes = "# Release notes\n\nA Markdown example with café and a trailing space.  \n\n```text\nSCRATCHPAD_RELEASE_NOTES\n```";
+  const request = join(root, "draft.json");
+  for (const ending of ["", "\n"]) {
+    await writeFile(join(root, "RELEASE_NOTES.md"), notes + ending);
+    const output = execFileSync(process.execPath, [join(scripts, "prepare-stable-release.mjs")], {
+      cwd: root,
+      encoding: "utf8",
+      env: {
+        PATH: root,
+        FIXTURE_NODE: process.execPath,
+        FIXTURE_GH: join(root, "fixture-gh.mjs"),
+        FIXTURE_DRAFT: request,
+        GITHUB_REF: "refs/heads/main",
+        GITHUB_SHA: commit,
+        GITHUB_REPOSITORY: "fixture/scratchpad"
+      }
+    });
+    assert.equal(output, `release_id=${releaseId}\n`);
+    const { body } = JSON.parse(await readFile(request, "utf8"));
+    const prefix = notes + "\n\n## Verifying Linux downloads\n\n";
+    assert.equal(body.slice(0, prefix.length), prefix);
+    assert.match(body.slice(prefix.length), /`SHA256SUMS\.asc`.*docs\/verify-linux-downloads\.md/);
+    await rm(request);
+  }
 });
 
 test("existing drafts, tag reuse, and failed lookups stop preparation before any write", async () => {
