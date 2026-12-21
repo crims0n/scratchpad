@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Builds, signs and verifies the Mac App Store package, then validates it with
-# App Store Connect and, when UPLOAD=true, uploads it. Separate from the website
-# release: it uses its own certificates, bundle ID and GitHub environment, and
-# reads none of the release-signing configuration. See docs/appstore-release.md.
+# Bundles a precompiled App Store executable, signs and verifies the package,
+# then validates it with App Store Connect and, when UPLOAD=true, uploads it.
+# See docs/appstore-release.md.
 #
 # Usage: appstore-package.sh
 # Env:   APPSTORE_DISTRIBUTION_P12           base64 .p12 with the Apple Distribution identity
@@ -148,14 +147,13 @@ console.log(JSON.stringify(config, null, 2));
 JS
 
 cd "$root"
-npm run tauri -- build --target universal-apple-darwin --bundles app --features appstore \
+npm run tauri -- bundle --target universal-apple-darwin --bundles app --features appstore \
   --config src-tauri/tauri.appstore.conf.json \
   --config src-tauri/tauri.appstore-release.conf.json \
-  --config "$signing_config" \
-  -- --locked --no-default-features
+  --config "$signing_config"
 
 app="$root/src-tauri/target/universal-apple-darwin/release/bundle/macos/$product.app"
-[[ -d "$app" ]] || fail "The build did not produce $app."
+[[ -d "$app" ]] || fail "The bundler did not produce $app."
 info() { plutil -extract "$1" raw -o - "$app/Contents/Info.plist" 2> /dev/null || true; }
 
 # Check the bundle before anything leaves the runner.

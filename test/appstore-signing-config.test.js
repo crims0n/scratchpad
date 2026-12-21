@@ -8,6 +8,28 @@ import { delimiter, dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
+test("App Store compilation hands off one executable to the protected signing job", () => {
+  const workflow = readFileSync(new URL("../.github/workflows/appstore.yml", import.meta.url), "utf8");
+  const [build, signing] = workflow.split(/^  package:\r?$/m);
+  assert.ok(signing, "the workflow must have a separate signing job");
+  assert.match(build, /^  build:$/m);
+  assert.doesNotMatch(build, /environment:|secrets\.|id-token:|appstore-package\.sh/);
+  assert.match(build, /tauri -- build --target universal-apple-darwin --no-bundle --features appstore/);
+  assert.match(build, /--config src-tauri\/tauri\.appstore\.conf\.json\s+--config src-tauri\/tauri\.appstore-release\.conf\.json\s+-- --locked --no-default-features/);
+  assert.match(build, /executable_artifact_id: \$\{\{ steps\.executable\.outputs\.artifact-id \}\}/);
+  assert.match(build, /path: src-tauri\/target\/universal-apple-darwin\/release\/scratchpad/);
+
+  assert.match(signing, /needs: build/);
+  assert.match(signing, /environment: appstore-signing/);
+  assert.match(signing, /artifact-ids: \$\{\{ needs\.build\.outputs\.executable_artifact_id \}\}/);
+  assert.match(signing, /digest-mismatch: error/);
+  assert.match(signing, /lipo -archs "\$executable"/);
+  assert.match(signing, /for arch in arm64 x86_64/);
+  assert.match(signing, /install -m 0755 "\$executable" "\$output_dir\/scratchpad"/);
+  assert.match(signing, /run: scripts\/appstore-package\.sh/);
+  assert.doesNotMatch(signing, /tauri -- build|cargo (build|run)|npm run vendor|rust-cache|run-id:|github-token:/);
+});
+
 test("App Store packaging passes an escaped signing configuration to Tauri", { skip: process.platform === "win32" }, t => {
   const directory = mkdtempSync(join(tmpdir(), "scratchpad-appstore-config-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
@@ -61,9 +83,14 @@ esac`);
   assert.equal(result.status, 42, result.stdout + result.stderr);
 
   const args = readFileSync(argsFile, "utf8").split("\n");
-  const signingConfig = args[args.lastIndexOf("--config") + 1];
   const work = join(runnerTemp, "appstore");
-  assert.equal(signingConfig, join(work, "tauri.signing.conf.json"));
+  const signingConfig = join(work, "tauri.signing.conf.json");
+  assert.deepEqual(args, [
+    "run", "tauri", "--", "bundle", "--target", "universal-apple-darwin", "--bundles", "app", "--features", "appstore",
+    "--config", "src-tauri/tauri.appstore.conf.json",
+    "--config", "src-tauri/tauri.appstore-release.conf.json",
+    "--config", signingConfig, ""
+  ]);
   assert.deepEqual(JSON.parse(readFileSync(signingConfig, "utf8")), {
     bundle: {
       macOS: {
