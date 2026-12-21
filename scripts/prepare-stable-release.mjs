@@ -5,6 +5,12 @@ import { appendFile, readFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import { assertMainBranch, assertReleaseAvailable, stableRelease } from "./check-stable-release.mjs";
 
+const verificationFooter = [
+  "## Verifying Linux downloads",
+  "",
+  "Linux packages are covered by `SHA256SUMS`, signed as `SHA256SUMS.asc` with the Scratchpad release-signing key (fingerprint `1AD2 0240 0B0C 14AD 86F4 3E14 4F6B 122C D9DC CB40`). Follow [Verifying Linux downloads](https://github.com/crims0n/scratchpad/blob/main/docs/verify-linux-downloads.md) before installing."
+].join("\n");
+
 export async function prepareDraft({ ref, repository, version, commit, body, api }) {
   assertMainBranch(ref);
   const release = stableRelease(version);
@@ -36,12 +42,14 @@ export async function prepareDraft({ ref, repository, version, commit, body, api
 
 async function main() {
   const config = JSON.parse(await readFile(new URL("../src-tauri/tauri.conf.json", import.meta.url), "utf8"));
+  const notes = await readFile(new URL("../RELEASE_NOTES.md", import.meta.url), "utf8");
+  const body = notes + (notes.endsWith("\n") ? "\n" : "\n\n") + verificationFooter;
   const api = (args, body) => JSON.parse(execFileSync("gh", ["api", ...args, ...(body ? ["--method", "POST", "--input", "-"] : [])], {
     input: body ? JSON.stringify(body) : undefined,
     encoding: "utf8", stdio: ["pipe", "pipe", "inherit"]
   }));
   const result = await prepareDraft({ ref: process.env.GITHUB_REF, repository: process.env.GITHUB_REPOSITORY,
-    version: config.version, commit: process.env.GITHUB_SHA, body: process.env.RELEASE_BODY, api });
+    version: config.version, commit: process.env.GITHUB_SHA, body, api });
   process.stdout.write(`release_id=${result.releaseId}\n`);
   if (process.env.GITHUB_STEP_SUMMARY) {
     await appendFile(process.env.GITHUB_STEP_SUMMARY, `## Prepared candidate ${result.tag}\n\nRelease ID: ${result.releaseId}. Source: \`${process.env.GITHUB_SHA}\`. This empty draft is awaiting signed builds and final verification; it is not ready to publish.\n`);
