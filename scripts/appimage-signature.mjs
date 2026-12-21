@@ -3,6 +3,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtemp, open, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -112,7 +113,7 @@ export async function appImageSigningData(path) {
 }
 
 export async function verifyAppImageSignature(path, publicKey) {
-  const home = await mkdtemp("/tmp/sp-appimage-");
+  const home = await mkdtemp(join(tmpdir(), "sp-appimage-"));
   try {
     const { digest, signature } = await appImageSigningData(path);
     const keyring = join(home, "published.gpg");
