@@ -1446,6 +1446,26 @@ button.view-setting-value:hover {
   line-height: 1.65;
 }
 
+/* Shown in place of the rendered note when Markdown can't be parsed. */
+.markdown-preview .preview-banner {
+  padding: 12px;
+  border-radius: 8px;
+  margin-bottom: 16px;
+  font-size: 0.9rem;
+}
+
+.markdown-preview .preview-banner-error {
+  color: #ef4444;
+  border: 1px solid rgba(239, 68, 68, 0.2);
+  background: rgba(239, 68, 68, 0.05);
+}
+
+.markdown-preview .preview-banner-notice {
+  color: #eab308;
+  border: 1px solid rgba(234, 179, 8, 0.2);
+  background: rgba(234, 179, 8, 0.05);
+}
+
 /* ----------------------------------------------------
    Markdown Styles (rendered contents)
    ---------------------------------------------------- */
@@ -3038,6 +3058,7 @@ kbd {
 }
 
 .theme-card-preview {
+  background-color: var(--swatch-background);
   height: 56px;
   border-radius: 6px;
   display: flex;
@@ -3046,6 +3067,8 @@ kbd {
 }
 
 .theme-preview-sidebar {
+  background-color: var(--swatch-sidebar);
+  border-right: 1px solid var(--swatch-border);
   width: 32%;
   height: 100%;
   padding: 6px;
@@ -3066,12 +3089,36 @@ kbd {
 }
 
 .theme-preview-line {
+  background-color: var(--swatch-foreground);
   height: 3px;
   border-radius: 2px;
   width: 80%;
 }
 
+.theme-preview-line-accent {
+  background-color: var(--swatch-accent);
+  width: 60%;
+}
+
+.theme-preview-line-strong {
+  opacity: 0.8;
+  width: 90%;
+}
+
+.theme-preview-line-muted {
+  opacity: 0.5;
+}
+
+.theme-preview-line-faint {
+  opacity: 0.3;
+}
+
+.theme-preview-line-short {
+  width: 70%;
+}
+
 .theme-preview-accent {
+  background-color: var(--swatch-accent);
   height: 4px;
   border-radius: 2px;
   width: 50%;
@@ -3261,3 +3308,10 @@ kbd {
 .trash-list span { margin-top: 4px; font-size: 0.75rem; color: var(--text-muted); }
 .trash-confirm-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 .trash-empty-btn { color: var(--danger-color, #ef4444); }
+
+/* Initial hidden state for elements that main.js toggles through
+   style.display. main.js swaps this class for an inline display: none at
+   startup; !important only keeps them hidden until then. */
+.start-hidden {
+  display: none !important;
+}

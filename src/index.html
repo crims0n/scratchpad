@@ -131,7 +131,7 @@
                   <span class="dropdown-item-value" id="workspace-menu-value">Local notes</span>
                 </div>
                 <button class="dropdown-item" id="db-connect-btn" title="Switch to a collection in a portable workspace file. Your local notes stay separate." aria-describedby="collection-menu-description">Open or create workspace…</button>
-                <button class="dropdown-item" id="db-disconnect-btn" title="Switch back to the collection stored in this app. Your workspace file stays unchanged." aria-describedby="workspace-menu-return-description" style="display: none;">Return to local notes</button>
+                <button class="dropdown-item start-hidden" id="db-disconnect-btn" title="Switch back to the collection stored in this app. Your workspace file stays unchanged." aria-describedby="workspace-menu-return-description">Return to local notes</button>
                 <p id="workspace-menu-return-description" hidden>Switch back to the collection stored in this app. Your workspace file stays unchanged.</p>
                 <div class="dropdown-divider"></div>
                 <p id="collection-menu-scope" hidden>Backup and restore apply to Local notes.</p>
@@ -232,7 +232,7 @@
       <div class="panes-container" id="panes-container">
         <!-- Primary Pane -->
         <div class="pane-wrapper active-pane" id="primary-pane-wrapper">
-          <div class="primary-pane-header" id="primary-pane-header" style="display: none;"></div>
+          <div class="primary-pane-header start-hidden" id="primary-pane-header"></div>
           <div class="editor-pane" id="editor-pane">
             <!-- Find & Replace Bar -->
             <div class="find-bar" id="find-bar">
@@ -276,7 +276,7 @@
                   </svg>
                 </button>
               </div>
-              <div class="replace-row" id="replace-row" style="display: none;">
+              <div class="replace-row start-hidden" id="replace-row">
                 <div class="find-input-wrapper replace-input-wrapper">
                   <input type="text" id="replace-input" aria-label="Replacement text" placeholder="Replace with..." autocomplete="off" spellcheck="false" autocorrect="off" autocapitalize="off" />
                 </div>
@@ -300,7 +300,7 @@
         </div>
 
         <!-- Find All Results -->
-        <aside class="find-results-pane" id="find-results-pane" role="region" aria-labelledby="find-results-title" style="display: none;">
+        <aside class="find-results-pane start-hidden" id="find-results-pane" role="region" aria-labelledby="find-results-title">
           <div class="find-results-header">
             <div>
               <h2 id="find-results-title">Find Results</h2>
@@ -320,7 +320,7 @@
         </aside>
 
         <!-- Secondary Pane (Split Note View) -->
-        <div class="pane-wrapper secondary-pane-wrapper" id="secondary-pane-wrapper" style="display: none;">
+        <div class="pane-wrapper secondary-pane-wrapper start-hidden" id="secondary-pane-wrapper">
           <div class="secondary-pane-header">
             <input type="text" class="note-title-input secondary-title-input" id="secondary-note-title" aria-label="Secondary scratchpad title" placeholder="Untitled Scratchpad" autocomplete="off" spellcheck="false" autocorrect="off" autocapitalize="off" />
             <select class="secondary-note-select" id="secondary-note-select" title="Switch Secondary Note" aria-label="Secondary scratchpad"></select>
@@ -343,7 +343,7 @@
         </div>
 
         <!-- Split Drop Overlay -->
-        <div class="split-drop-overlay" id="split-drop-overlay" style="display: none;">
+        <div class="split-drop-overlay start-hidden" id="split-drop-overlay">
           <div class="split-drop-badge">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="28" height="28">
               <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
@@ -373,10 +373,10 @@
     </main>
   </div>
 
-  <div id="trash-context-menu" class="custom-context-menu" role="menu" aria-label="Trash actions" style="display: none;">
+  <div id="trash-context-menu" class="custom-context-menu start-hidden" role="menu" aria-label="Trash actions">
     <button id="trash-menu-empty" class="context-menu-item danger" type="button" role="menuitem">Empty Trash…</button>
   </div>
-  <div id="collection-backup-backdrop" class="help-modal-backdrop" style="display: none;" aria-hidden="true">
+  <div id="collection-backup-backdrop" class="help-modal-backdrop start-hidden" aria-hidden="true">
     <div id="collection-backup-modal" class="help-modal" role="dialog" aria-modal="true" aria-labelledby="collection-backup-heading" aria-describedby="collection-backup-target collection-backup-status" tabindex="-1">
       <div class="help-modal-header"><h3 id="collection-backup-heading">Collection backup</h3></div>
       <div class="help-modal-body">
@@ -391,7 +391,7 @@
     </div>
   </div>
 
-  <div id="local-clear-backdrop" class="help-modal-backdrop" style="display: none;" aria-hidden="true">
+  <div id="local-clear-backdrop" class="help-modal-backdrop start-hidden" aria-hidden="true">
     <div id="local-clear-modal" class="help-modal" role="dialog" aria-modal="true" aria-labelledby="local-clear-heading" aria-describedby="local-clear-status" tabindex="-1">
       <div class="help-modal-header"><h3 id="local-clear-heading">Clear local collection</h3></div>
       <div class="help-modal-body">
@@ -410,7 +410,7 @@
     </div>
   </div>
 
-  <div id="trash-modal-backdrop" class="help-modal-backdrop" style="display: none;" aria-hidden="true">
+  <div id="trash-modal-backdrop" class="help-modal-backdrop start-hidden" aria-hidden="true">
     <div id="trash-modal" class="help-modal trash-modal" role="dialog" aria-modal="true" aria-labelledby="trash-heading" aria-describedby="trash-status" tabindex="-1">
       <div class="help-modal-header">
         <h3 id="trash-heading">Trash</h3>
@@ -431,7 +431,7 @@
   </div>
 
   <!-- Custom Context Menu for Text Editing -->
-  <div class="custom-context-menu" id="custom-context-menu" role="menu" style="display: none;">
+  <div class="custom-context-menu start-hidden" id="custom-context-menu" role="menu">
     <button class="context-menu-item" id="ctx-cut" role="menuitem">
       <span>Cut</span>
       <span class="shortcut-hint">Cmd+X</span>
@@ -444,8 +444,8 @@
       <span>Paste</span>
       <span class="shortcut-hint">Cmd+V</span>
     </button>
-    <div class="context-menu-divider" id="ctx-insert-divider" style="display: none;"></div>
-    <div class="context-menu-submenu" id="ctx-insert-group" style="display: none;">
+    <div class="context-menu-divider start-hidden" id="ctx-insert-divider"></div>
+    <div class="context-menu-submenu start-hidden" id="ctx-insert-group">
       <button class="context-menu-item" id="ctx-insert" role="menuitem" aria-haspopup="menu" aria-expanded="false">
         <span>Insert</span>
         <span class="context-menu-caret" aria-hidden="true">›</span>
@@ -467,53 +467,53 @@
       <span>Find in Note</span>
       <span class="shortcut-hint">Cmd+F</span>
     </button>
-    <button class="context-menu-item" id="ctx-open-side" role="menuitem" style="display: none;">
+    <button class="context-menu-item start-hidden" id="ctx-open-side" role="menuitem">
       <span>Open to the Side</span>
       <span class="shortcut-hint">Cmd+\</span>
     </button>
-    <div class="context-menu-divider" id="ctx-sidebar-divider" style="display: none;"></div>
-    <button class="context-menu-item" id="ctx-pin-note" role="menuitem" style="display: none;">
+    <div class="context-menu-divider start-hidden" id="ctx-sidebar-divider"></div>
+    <button class="context-menu-item start-hidden" id="ctx-pin-note" role="menuitem">
       <span>Pin to Top</span>
     </button>
-    <button class="context-menu-item" id="ctx-move-up" role="menuitem" style="display: none;">
+    <button class="context-menu-item start-hidden" id="ctx-move-up" role="menuitem">
       <span>Move Up</span>
       <span class="shortcut-hint">Alt+↑</span>
     </button>
-    <button class="context-menu-item" id="ctx-move-down" role="menuitem" style="display: none;">
+    <button class="context-menu-item start-hidden" id="ctx-move-down" role="menuitem">
       <span>Move Down</span>
       <span class="shortcut-hint">Alt+↓</span>
     </button>
-    <div class="context-menu-submenu" id="ctx-move-folder-group" style="display: none;">
+    <div class="context-menu-submenu start-hidden" id="ctx-move-folder-group">
       <button class="context-menu-item" id="ctx-move-folder" role="menuitem" aria-haspopup="menu" aria-expanded="false">
         <span>Move to Folder</span>
         <span class="context-menu-caret" aria-hidden="true">›</span>
       </button>
       <div class="context-menu-submenu-content" id="ctx-move-folder-menu" role="menu" aria-label="Move note to folder"></div>
     </div>
-    <div class="context-menu-divider" id="ctx-delete-note-divider" style="display: none;"></div>
-    <button class="context-menu-item danger" id="ctx-delete-note" role="menuitem" style="display: none;">
+    <div class="context-menu-divider start-hidden" id="ctx-delete-note-divider"></div>
+    <button class="context-menu-item danger start-hidden" id="ctx-delete-note" role="menuitem">
       <span>Delete Note</span>
     </button>
-    <button class="context-menu-item" id="ctx-folder-new-note" role="menuitem" style="display: none;">
+    <button class="context-menu-item start-hidden" id="ctx-folder-new-note" role="menuitem">
       <span>New Note in Folder</span>
     </button>
-    <button class="context-menu-item" id="ctx-folder-rename" role="menuitem" style="display: none;">
+    <button class="context-menu-item start-hidden" id="ctx-folder-rename" role="menuitem">
       <span>Rename Folder</span>
     </button>
-    <div class="context-menu-divider" id="ctx-folder-divider" style="display: none;"></div>
-    <button class="context-menu-item" id="ctx-folder-move-up" role="menuitem" style="display: none;">
+    <div class="context-menu-divider start-hidden" id="ctx-folder-divider"></div>
+    <button class="context-menu-item start-hidden" id="ctx-folder-move-up" role="menuitem">
       <span>Move Folder Up</span>
     </button>
-    <button class="context-menu-item" id="ctx-folder-move-down" role="menuitem" style="display: none;">
+    <button class="context-menu-item start-hidden" id="ctx-folder-move-down" role="menuitem">
       <span>Move Folder Down</span>
     </button>
-    <button class="context-menu-item danger" id="ctx-folder-delete" role="menuitem" style="display: none;">
+    <button class="context-menu-item danger start-hidden" id="ctx-folder-delete" role="menuitem">
       <span>Delete Folder</span>
     </button>
   </div>
 
   <!-- MCP Configuration Modal -->
-  <div class="help-modal-backdrop" id="mcp-config-modal-backdrop" style="display: none;" aria-hidden="true">
+  <div class="help-modal-backdrop start-hidden" id="mcp-config-modal-backdrop" aria-hidden="true">
     <div class="help-modal mcp-config-modal" id="mcp-config-modal" role="dialog" aria-modal="true" aria-labelledby="mcp-config-modal-heading">
       <div class="help-modal-header">
         <div class="mcp-config-modal-title">
@@ -640,7 +640,7 @@
   </div>
 
   <!-- Help & Reference Modal -->
-  <div class="help-modal-backdrop" id="help-modal-backdrop" style="display: none;" aria-hidden="true">
+  <div class="help-modal-backdrop start-hidden" id="help-modal-backdrop" aria-hidden="true">
     <div class="help-modal" id="help-modal" role="dialog" aria-modal="true" aria-label="Help and reference">
       <div class="help-modal-header">
         <div class="help-tabs" role="tablist" aria-label="Help topics">
@@ -994,7 +994,7 @@ function hello() {
   </div>
 
   <!-- Color Themes Modal -->
-  <div class="help-modal-backdrop" id="theme-modal-backdrop" style="display: none;" aria-hidden="true">
+  <div class="help-modal-backdrop start-hidden" id="theme-modal-backdrop" aria-hidden="true">
     <div class="help-modal theme-modal" id="theme-modal" role="dialog" aria-modal="true" aria-labelledby="theme-modal-heading">
       <div class="help-modal-header">
         <div class="theme-modal-title">
@@ -1032,7 +1032,7 @@ function hello() {
   </div>
 
   <!-- About Modal -->
-  <div class="help-modal-backdrop" id="about-modal-backdrop" style="display: none;" aria-hidden="true">
+  <div class="help-modal-backdrop start-hidden" id="about-modal-backdrop" aria-hidden="true">
     <div class="help-modal about-modal" id="about-modal" role="dialog" aria-modal="true" aria-labelledby="about-modal-heading">
       <div class="help-modal-header">
         <div class="about-modal-title">
