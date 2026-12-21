@@ -81,6 +81,16 @@ import {
   stepNotePreviewLines
 } from "./view-preferences.js";
 
+// The style-src CSP blocks inline style attributes, so index.html marks
+// initially hidden elements with a class instead. Hand them to the CSSOM
+// (which the CSP allows) before anything reads them: show/hide code throughout
+// expects style.display to start as "none" and overrides it with an explicit
+// value to show the element.
+for (const element of document.querySelectorAll(".start-hidden")) {
+  element.style.display = "none";
+  element.classList.remove("start-hidden");
+}
+
 // ----------------------------------------------------
 // Scratchpad - Core Application Logic
 // Handles state, events, markdown compiling, and theme
@@ -2060,14 +2070,14 @@ function updateMarkdownPreview() {
       highlightPreviewCode(markdownPreview, window.hljs, syntaxHighlightingEnabled);
     } catch (e) {
       console.error("Marked parser error:", e);
-      markdownPreview.innerHTML = `<div style="color: #ef4444; border: 1px solid rgba(239, 68, 68, 0.2); background: rgba(239, 68, 68, 0.05); padding: 12px; border-radius: 8px; margin-bottom: 16px; font-size: 0.9rem;">
+      markdownPreview.innerHTML = `<div class="preview-banner preview-banner-error">
         <strong>Markdown Parsing Error:</strong> ${escapeHTML(e.message)}
       </div>` + escapeHTML(rawText).replace(/\n/g, "<br>").replace(/ /g, "&nbsp;");
     }
   } else {
     // Fallback if marked is offline / missing - render as plaintext with line breaks preserved
     console.warn("window.marked is not defined! Rendering as plain text.");
-    markdownPreview.innerHTML = `<div style="color: #eab308; border: 1px solid rgba(234, 179, 8, 0.2); background: rgba(234, 179, 8, 0.05); padding: 12px; border-radius: 8px; margin-bottom: 16px; font-size: 0.9rem;">
+    markdownPreview.innerHTML = `<div class="preview-banner preview-banner-notice">
       <strong>Notice:</strong> Markdown parser not loaded. Displaying as formatted text.
     </div>` + escapeHTML(rawText).replace(/\n/g, "<br>").replace(/  /g, "&nbsp;&nbsp;");
   }
@@ -5716,16 +5726,16 @@ function renderThemeGrid() {
         <span class="theme-card-name">${escapeHTML(theme.name)}</span>
         ${theme.id === activeThemeId ? '<span class="theme-card-badge">Active</span>' : ''}
       </div>
-      <div class="theme-card-preview" style="background-color: ${theme.background};">
-        <div class="theme-preview-sidebar" style="background-color: ${theme.sidebar || theme.background}; border-right: 1px solid ${theme.border || 'rgba(128,128,128,0.2)'};">
-          <div class="theme-preview-line" style="background-color: ${theme.accent}; width: 60%;"></div>
-          <div class="theme-preview-line" style="background-color: ${theme.foreground}; opacity: 0.5;"></div>
-          <div class="theme-preview-line" style="background-color: ${theme.foreground}; opacity: 0.3;"></div>
+      <div class="theme-card-preview">
+        <div class="theme-preview-sidebar">
+          <div class="theme-preview-line theme-preview-line-accent"></div>
+          <div class="theme-preview-line theme-preview-line-muted"></div>
+          <div class="theme-preview-line theme-preview-line-faint"></div>
         </div>
-        <div class="theme-preview-editor" style="background-color: ${theme.background};">
-          <div class="theme-preview-accent" style="background-color: ${theme.accent};"></div>
-          <div class="theme-preview-line" style="background-color: ${theme.foreground}; opacity: 0.8; width: 90%;"></div>
-          <div class="theme-preview-line" style="background-color: ${theme.foreground}; opacity: 0.5; width: 70%;"></div>
+        <div class="theme-preview-editor">
+          <div class="theme-preview-accent"></div>
+          <div class="theme-preview-line theme-preview-line-strong"></div>
+          <div class="theme-preview-line theme-preview-line-muted theme-preview-line-short"></div>
         </div>
       </div>
       ${theme.isCustom ? `
@@ -5736,6 +5746,14 @@ function renderThemeGrid() {
         </button>
       ` : ''}
     `;
+    // Theme colours go through the CSSOM, which the style-src CSP allows,
+    // rather than inline style attributes, which it blocks.
+    const preview = card.querySelector(".theme-card-preview");
+    preview.style.setProperty("--swatch-background", theme.background);
+    preview.style.setProperty("--swatch-sidebar", theme.sidebar || theme.background);
+    preview.style.setProperty("--swatch-border", theme.border || "rgba(128, 128, 128, 0.2)");
+    preview.style.setProperty("--swatch-foreground", theme.foreground);
+    preview.style.setProperty("--swatch-accent", theme.accent);
 
     card.addEventListener("click", () => {
       applyTheme(theme.id);

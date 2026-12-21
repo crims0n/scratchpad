@@ -2,6 +2,7 @@
 
 import { buildNoteHtml } from "./note-html-export.js";
 import { waitForPrintAssets } from "./note-print.js";
+import { styleNonce } from "./style-nonce.js";
 
 const { invoke } = window.__TAURI__.core;
 const printButton = document.getElementById("print-btn");
@@ -51,6 +52,7 @@ try {
   const html = buildNoteHtml(snapshot);
   const parsed = new DOMParser().parseFromString(html, "text/html");
   const style = document.createElement("style");
+  style.setAttribute("nonce", styleNonce());
   style.textContent = parsed.querySelector("style").textContent;
   document.head.appendChild(style);
   document.title = snapshot.title;
