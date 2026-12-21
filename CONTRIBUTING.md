@@ -27,12 +27,12 @@ You need Node.js 20 or newer (CI uses Node.js 24), Rust 1.98.0 as pinned in `rus
 git clone https://github.com/crims0n/scratchpad.git
 cd scratchpad
 npm ci
-npm run tauri -- dev
+npm run dev
 ```
 
 ## Validate a change
 
-The app serves its frontend directly from `src/`; there is no frontend development server to start. Both local development and plain local builds use **Scratchpad Development**, a separate application/storage identity from released Scratchpad. Use disposable notes and copied workspace files: the separate profile does not prevent two processes from opening the same workspace. MCP uses one loopback port, so only one app can have agent access enabled at a time.
+The app serves its frontend directly from `src/`; there is no frontend development server to start. Use `npm run dev` rather than plain `tauri dev`: it passes `--no-dev-server`, because the navigation guard only allows the packaged app origin and blocks the CLI's built-in `localhost` server, which shows up as a blank window. Both local development and plain local builds use **Scratchpad Development**, a separate application/storage identity from released Scratchpad. Use disposable notes and copied workspace files: the separate profile does not prevent two processes from opening the same workspace. MCP uses one loopback port, so only one app can have agent access enabled at a time.
 
 Start with the [architecture guide](docs/architecture.md) for module ownership, persistence, native IPC, and MCP data flow. The [documentation index](docs/README.md) links the user and maintainer guides.
 
