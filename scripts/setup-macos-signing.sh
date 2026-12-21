@@ -45,6 +45,9 @@ team_id=${BASH_REMATCH[1]}
 keychain="$RUNNER_TEMP/scratchpad-signing.keychain-db"
 key_dir="$RUNNER_TEMP/private_keys"
 certificate="$RUNNER_TEMP/developer-id.p12"
+if [[ -e "$keychain" ]]; then
+  security delete-keychain "$keychain" || fail "Could not remove the previous temporary signing keychain."
+fi
 trap 'rm -f "$certificate"' EXIT
 
 (umask 077; printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$certificate") \

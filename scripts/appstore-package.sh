@@ -52,6 +52,9 @@ version=$(plutil -extract version raw -o - "$root/src-tauri/tauri.conf.json")
 # script stops part-way.
 work="$RUNNER_TEMP/appstore"
 keychain="$RUNNER_TEMP/scratchpad-appstore.keychain-db"
+if [[ -e "$keychain" ]]; then
+  security delete-keychain "$keychain" || fail "Could not remove the previous temporary signing keychain."
+fi
 rm -rf "$work"
 mkdir -p "$work/private_keys"
 chmod 700 "$work" "$work/private_keys"
