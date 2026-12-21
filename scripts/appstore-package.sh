@@ -37,6 +37,9 @@ for name in APPSTORE_DISTRIBUTION_P12 APPSTORE_DISTRIBUTION_P12_PASSWORD APPSTOR
   [[ -n "${!name:-}" ]] || fail "$name must be set. See docs/appstore-release.md."
 done
 [[ "$BUILD_NUMBER" =~ ^[1-9][0-9]*$ ]] || fail "BUILD_NUMBER must be a positive integer."
+[[ "$APPSTORE_API_KEY_ID" =~ ^[A-Za-z0-9]{10}$ ]] || fail "APPSTORE_API_KEY_ID must be a 10-character App Store Connect key ID."
+uuid_pattern='^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$'
+[[ "$APPSTORE_API_ISSUER_ID" =~ $uuid_pattern ]] || fail "APPSTORE_API_ISSUER_ID must be an App Store Connect issuer UUID."
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 release_config="$root/src-tauri/tauri.appstore-release.conf.json"

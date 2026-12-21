@@ -52,7 +52,7 @@ esac`);
       APPSTORE_PROVISION_PROFILE: fixtureBytes,
       APPSTORE_API_KEY: Buffer.from("-----BEGIN PRIVATE KEY-----").toString("base64"),
       APPSTORE_API_KEY_ID: "FIXTUREKEY",
-      APPSTORE_API_ISSUER_ID: "fixture",
+      APPSTORE_API_ISSUER_ID: "abcdef01-2345-6789-ABCD-ef0123456789",
       FIXTURE_SIGNING_IDENTITY: signingIdentity,
       FIXTURE_NPM_ARGS: argsFile
     }
