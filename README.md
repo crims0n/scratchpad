@@ -265,12 +265,12 @@ Opaque hex, RGB, HSL, named, and `color(srgb …)` values are measured against t
 git clone https://github.com/crims0n/scratchpad.git
 cd scratchpad
 npm ci
-npm run tauri -- dev
+npm run dev
 ```
 
-The frontend is served directly from `src/`; there is no framework-specific development server.
+The frontend is served directly from `src/`; there is no framework-specific development server. `npm run dev` runs `tauri dev --no-dev-server`: without that flag the Tauri CLI serves `src/` from its own `http://localhost:1430` server, which the app's navigation guard blocks, leaving a blank window. Pass extra CLI options after `--`, for example `npm run dev -- --release`.
 
-Plain `tauri dev` and local builds use **Scratchpad Development**, with a separate application identifier (`io.github.crims0n.scratchpad.dev`), executable name, local storage, native settings, and MCP discovery files. Release packaging explicitly applies `src-tauri/tauri.release.conf.json` to retain the published installation identity. Use copied workspace files for development: separate app profiles do not coordinate writes to a workspace file you deliberately open in both apps.
+`npm run dev` and plain local builds use **Scratchpad Development**, with a separate application identifier (`io.github.crims0n.scratchpad.dev`), executable name, local storage, native settings, and MCP discovery files. Release packaging explicitly applies `src-tauri/tauri.release.conf.json` to retain the published installation identity. Use copied workspace files for development: separate app profiles do not coordinate writes to a workspace file you deliberately open in both apps.
 
 ### Validate changes
 
