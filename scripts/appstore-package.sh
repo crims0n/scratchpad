@@ -125,24 +125,27 @@ cp "$root/src-tauri/Entitlements.appstore.plist" "$entitlements"
 plutil -insert 'com\.apple\.application-identifier' -string "$application_identifier" "$entitlements"
 plutil -insert 'com\.apple\.developer\.team-identifier' -string "$TEAM_ID" "$entitlements"
 
-cat > "$work/tauri.signing.conf.json" <<JSON
-{
-  "bundle": {
-    "macOS": {
-      "signingIdentity": "$app_identity",
-      "entitlements": "$entitlements",
-      "bundleVersion": "$BUILD_NUMBER",
-      "files": { "embedded.provisionprofile": "$profile" }
+signing_config="$work/tauri.signing.conf.json"
+node - "$app_identity" "$entitlements" "$BUILD_NUMBER" "$profile" > "$signing_config" <<'JS'
+const [, , signingIdentity, entitlements, bundleVersion, profile] = process.argv;
+const config = {
+  bundle: {
+    macOS: {
+      signingIdentity,
+      entitlements,
+      bundleVersion,
+      files: { "embedded.provisionprofile": profile }
     }
   }
-}
-JSON
+};
+console.log(JSON.stringify(config, null, 2));
+JS
 
 cd "$root"
 npm run tauri -- build --target universal-apple-darwin --bundles app --features appstore \
   --config src-tauri/tauri.appstore.conf.json \
   --config src-tauri/tauri.appstore-release.conf.json \
-  --config "$work/tauri.signing.conf.json" \
+  --config "$signing_config" \
   -- --locked --no-default-features
 
 app="$root/src-tauri/target/universal-apple-darwin/release/bundle/macos/$product.app"
