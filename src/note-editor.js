@@ -8,6 +8,7 @@ import {
   placeholder as editorPlaceholder, redo, undo, unfoldEffect
 } from "./vendor/codemirror.js";
 import { getChangedRange } from "./editor-edit.js";
+import { styleNonce } from "./style-nonce.js";
 import { createEditorDecorationBuilder } from "./syntax-highlighting.js";
 import { canFoldDocument, editorFolding, editorFoldGutter, foldingFormatEffect, getEditorFolds, getEditorFoldAtLine, revealFoldedRange } from "./editor-folding.js";
 
@@ -91,6 +92,9 @@ export function createNoteEditor(element, { label, placeholder = "" } = {}) {
   };
   function extensions() {
     return [
+      // CodeMirror mounts its generated styles as a style element in a
+      // document; without the nonce the CSP blocks it.
+      EditorView.cspNonce.of(styleNonce(element.ownerDocument)),
       history(), drawSelection(), dropCursor(), EditorView.lineWrapping,
       EditorState.tabSize.of(4), presentationField,
       readonlyConfig.of([EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly)]),

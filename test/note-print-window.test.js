@@ -9,8 +9,8 @@ import { marked } from "marked";
 const html = await readFile(new URL("../src/note-print.html", import.meta.url), "utf8");
 let instance = 0;
 async function boot({ snapshot = { title: "Printed <title>", content: "# Note\n\n**bold**", syntaxHighlighting: true },
-  loadError = null, onPrint = () => {} } = {}) {
-  const dom = new JSDOM(html, { pretendToBeVisual: true });
+  loadError = null, onPrint = () => {}, nonce = "__TAURI_STYLE_NONCE__" } = {}) {
+  const dom = new JSDOM(html.replace("__TAURI_STYLE_NONCE__", nonce), { pretendToBeVisual: true });
   globalThis.window = dom.window;
   globalThis.document = dom.window.document;
   globalThis.DOMParser = dom.window.DOMParser;
@@ -87,4 +87,12 @@ test("native toolbar is excluded from print media and note links cannot navigate
   assert.equal(click.defaultPrevented, true);
   const styles = await readFile(new URL("../src/note-print-window.css", import.meta.url), "utf8");
   assert.match(styles, /@media print\s*\{\s*\.print-toolbar\s*\{\s*display: none !important/);
+});
+
+test("the print document's <style> element carries the page's CSP nonce", async () => {
+  await boot({ nonce: "777" });
+  const styles = [...document.querySelectorAll("style")];
+  assert.equal(styles.length, 1);
+  assert.equal(styles[0].getAttribute("nonce"), "777");
+  assert.match(styles[0].textContent, /:root/);
 });

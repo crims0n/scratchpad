@@ -5,6 +5,7 @@ import { readdir, readFile } from "node:fs/promises";
 import test from "node:test";
 
 import { bootApp } from "./helpers/app-harness.js";
+import { styleNonce } from "../src/style-nonce.js";
 
 // The app CSP's style-src has no 'unsafe-inline', so style attributes in
 // markup are ignored. Styles must come from styles.css or the CSSOM.
@@ -18,7 +19,34 @@ test("app pages and scripts never write inline style attributes", async () => {
     const text = await readFile(new URL(name, src), "utf8");
     assert.doesNotMatch(text, /\sstyle\s*=\s*["'`$]/, `${name} has an inline style attribute`);
     assert.doesNotMatch(text, /setAttribute\(\s*["'`]style["'`]/, `${name} sets a style attribute`);
+    assert.doesNotMatch(text, /<style[\s>]/i, `${name} has an inline <style> element`);
+    // A <style> element only applies with the page's CSP nonce.
+    const created = text.match(/createElement\(\s*["'`]style["'`]\s*\)/g)?.length ?? 0;
+    const nonced = text.match(/setAttribute\("nonce", styleNonce\(\)\)/g)?.length ?? 0;
+    assert.ok(created <= nonced, `${name} creates a <style> element without the CSP nonce`);
   }
+});
+
+test("both pages expose Tauri's per-load style nonce, and only a real nonce is used", async () => {
+  for (const page of ["index.html", "note-print.html"]) {
+    const html = await readFile(new URL(page, src), "utf8");
+    assert.match(html, /<meta name="style-nonce" content="__TAURI_STYLE_NONCE__">/, page);
+  }
+  const doc = content => ({ querySelector: () => (content === null ? null : { getAttribute: () => content }) });
+  assert.equal(styleNonce(doc("8301442190341287")), "8301442190341287");
+  for (const unreplaced of ["__TAURI_STYLE_NONCE__", "", "1 2", "abc", null]) {
+    assert.equal(styleNonce(doc(unreplaced)), "", String(unreplaced));
+  }
+});
+
+test("CodeMirror's generated <style> element carries the page nonce", async () => {
+  const app = await bootApp({ instance: 7402, beforeBoot: window => {
+    window.document.querySelector('meta[name="style-nonce"]').setAttribute("content", "424242");
+  } });
+  const styles = [...document.querySelectorAll("style")];
+  assert.ok(styles.length > 0, "CodeMirror mounts its theme in the document");
+  for (const style of styles) assert.equal(style.getAttribute("nonce"), "424242");
+  app.dom.window.close();
 });
 
 test("initially hidden elements start with an inline display: none set through the CSSOM", async () => {
