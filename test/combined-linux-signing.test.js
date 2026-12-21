@@ -67,15 +67,27 @@ test("Linux handoffs authenticate embedded AppImages and one four-package checks
       VERIFICATION_EVIDENCE_PATH: join(records, `linux-${architecture}.json`)
     } });
   }
+  const [first, second] = targets.map(target => join(assets, platformAssetNames("1.0.0", "linux", target.architecture)[0]));
+  // Use a separate, long temp path for verification only. The signing fixture's
+  // shorter GnuPG home above also needs to hold the agent's Unix socket.
+  const verificationTemp = join(root, "AppImage verification ".repeat(6).trimEnd());
+  const verifyAppImage = path => execFileSync(process.execPath, [join(scripts, "appimage-signature.mjs"), path, publicKey], {
+    env: { ...env, TMPDIR: verificationTemp }, stdio: "pipe"
+  });
+  assert.throws(() => verifyAppImage(first), /ENOENT.*mkdtemp/);
+  await mkdir(verificationTemp);
+  verifyAppImage(first);
+  assert.deepEqual(await readdir(verificationTemp), []);
+
   // A real signature from the trusted key, copied from another image, must
   // fail rather than passing merely because its issuer fingerprint matches.
-  const [first, second] = targets.map(target => join(assets, platformAssetNames("1.0.0", "linux", target.architecture)[0]));
   const firstBytes = await readFile(first);
   const secondBytes = await readFile(second);
   const copied = Buffer.from(secondBytes);
   firstBytes.copy(copied, 512, 512, 4608);
   await writeFile(second, copied);
-  await assert.rejects(verifyAppImageSignature(second, publicKey), /did not verify/);
+  assert.throws(() => verifyAppImage(second), /AppImage signature did not verify/);
+  assert.deepEqual(await readdir(verificationTemp), []);
   await writeFile(second, secondBytes);
   await assert.rejects(verifyAppImageSignature(first, fileURLToPath(new URL("../site/release-signing-key.asc", import.meta.url))), /did not verify/);
   for (const args of [["--architecture", "x64"], ["--architecture", "all", "--packages-only"]]) {
