@@ -30,6 +30,9 @@ fail() {
 for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD KEYCHAIN_PASSWORD APPLE_API_PRIVATE_KEY APPLE_API_KEY APPLE_API_ISSUER RUNNER_TEMP; do
   [[ -n "${!name:-}" ]] || fail "$name must be set in the release-signing environment. See docs/macos-release-signing.md."
 done
+[[ "$APPLE_API_KEY" =~ ^[A-Za-z0-9]{10}$ ]] || fail "APPLE_API_KEY must be a 10-character App Store Connect key ID."
+uuid_pattern='^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$'
+[[ "$APPLE_API_ISSUER" =~ $uuid_pattern ]] || fail "APPLE_API_ISSUER must be an App Store Connect issuer UUID."
 
 identity=$(plutil -extract bundle.macOS.signingIdentity raw -o - "$config" 2>/dev/null) \
   || fail "$config has no bundle.macOS.signingIdentity."

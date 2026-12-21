@@ -31,6 +31,10 @@ $account = Require-Env 'ARTIFACT_SIGNING_ACCOUNT'
 $profileName = Require-Env 'ARTIFACT_SIGNING_PROFILE'
 $clientId = Require-Env 'AZURE_CLIENT_ID'
 $tenantId = Require-Env 'AZURE_TENANT_ID'
+$guidPattern = '\A[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\z'
+if ($clientId -notmatch $guidPattern) { throw 'AZURE_CLIENT_ID must be an application client GUID' }
+if ($tenantId -notmatch $guidPattern) { throw 'AZURE_TENANT_ID must be a directory tenant GUID' }
+
 $githubEnv = Require-Env 'GITHUB_ENV'
 $root = Join-Path (Require-Env 'RUNNER_TEMP') 'artifact-signing'
 

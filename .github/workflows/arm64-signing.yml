@@ -52,6 +52,9 @@ jobs:
       - name: Test OIDC retries in Windows PowerShell
         shell: powershell
         run: ./scripts/test-windows-signing-oidc.ps1
+      - name: Test signing identifier validation in Windows PowerShell
+        shell: powershell
+        run: ./scripts/test-windows-signing-identifiers.ps1
       - name: Verify published x64 installer regression
         if: matrix.runner == 'windows-latest'
         run: |
