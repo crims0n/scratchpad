@@ -16,8 +16,8 @@ function harness(operation) {
   let queue = Promise.resolve();
   const adapter = {
     state: () => state, uuid,
-    revision: note => noteRevision(note, state.collectionId),
-    folderRevision: folder => folderRevision(folder, state.collectionId),
+    revision: note => noteRevision.revisionFor(note, state.collectionId),
+    folderRevision: folder => folderRevision.revisionFor(folder, state.collectionId),
     enqueue: action => { const result = queue.then(action); queue = result.catch(() => {}); return result; },
     applyNoteChange: note => { state.notes = state.notes.map(n => n.id === note.id ? note : n); },
     applyFolderChange: folder => { state.folders = state.folders.map(f => f.id === folder.id ? folder : f); },

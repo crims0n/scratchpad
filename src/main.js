@@ -407,9 +407,9 @@ const defaultMcpPermissions = () => Object.fromEntries([...MCP_READ_TOOLS.map(to
 let mcpPermissions = defaultMcpPermissions();
 let isMcpPermissionSaving = false;
 const noteRevision = createNoteRevisionTracker(() => window.crypto.randomUUID());
-const currentNoteRevision = note => noteRevision(note, mcpCollectionId);
+const currentNoteRevision = note => noteRevision.revisionFor(note, mcpCollectionId);
 const folderRevision = createFolderRevisionTracker(() => window.crypto.randomUUID());
-const currentFolderRevision = folder => folderRevision(folder, mcpCollectionId);
+const currentFolderRevision = folder => folderRevision.revisionFor(folder, mcpCollectionId);
 let mcpWriteListener = null;
 let mcpCollectionId = window.crypto.randomUUID();
 let activeCollectionTransition = null;
@@ -656,6 +656,7 @@ function applyNoteDeletion(note) {
   trashNeedsSave = true;
   markWorkspaceCollectionDirty();
   notes = notes.filter(existing => existing.id !== note.id);
+  noteRevision.forget(note.id);
   clearTimeout(noteSaveDebounceTimers.get(note.id));
   noteSaveDebounceTimers.delete(note.id);
   if (notes.length === 0) {
@@ -685,6 +686,7 @@ function applyFolderDeletion(folder) {
   if (editingFolderId === folder.id) throw new Error("Folder is being edited; try again when the edit finishes");
   if (notes.some(note => note.folderId === folder.id)) throw new Error("Folder is not empty; move its notes before deleting it");
   folders = folders.filter(existing => existing.id !== folder.id);
+  folderRevision.forget(folder.id);
   collapsedFolderIds.delete(folder.id);
   markWorkspaceCollectionDirty();
   triggerSavingState();
@@ -1455,6 +1457,7 @@ function deleteFolder(folderId) {
   if (!folder) return;
   const movedCount = notes.filter((note) => note.folderId === folderId).length;
   ({ folders, notes } = removeFolder(folders, notes, folderId));
+  folderRevision.forget(folderId);
   collapsedFolderIds.delete(folderId);
   persistCollapsedFolders();
   saveNotesToStorage({ syncWorkspace: true });
@@ -2330,6 +2333,13 @@ function cancelScheduledMcpSnapshotUpdates() {
   mcpNoteSnapshotTimers.clear();
 }
 
+function rotateMcpCollectionId() {
+  mcpCollectionId = window.crypto.randomUUID();
+  noteRevision.clear();
+  folderRevision.clear();
+  cancelScheduledMcpSnapshotUpdates();
+}
+
 function updateMcpUiState() {
   mcpStatus.hidden = !isMcpEnabled;
   const readCount = MCP_READ_TOOLS.filter(tool => mcpPermissions[tool]).length;
@@ -2657,8 +2667,7 @@ async function collectionBackupAction(restoring) {
     renderNoteList();
     loadActiveNote({ reloadSecondary: true });
     refreshTrashUi();
-    mcpCollectionId = window.crypto.randomUUID();
-    cancelScheduledMcpSnapshotUpdates();
+    rotateMcpCollectionId();
     await syncMcpSnapshot().catch(error => console.error("Could not publish restored collection", error));
     setSavedState();
     await backupChoice(`Collection restored.\n\nDestination: ${destination}\n\nThe previous collection's safety backup is retained; keep it until you have checked your restored notes.`);
@@ -2672,8 +2681,7 @@ async function collectionBackupAction(restoring) {
       activeNoteId = notes[0]?.id ?? null;
       renderNoteList();
       loadActiveNote({ reloadSecondary: true });
-      mcpCollectionId = window.crypto.randomUUID();
-      cancelScheduledMcpSnapshotUpdates();
+      rotateMcpCollectionId();
       await syncMcpSnapshot().catch(snapshotError => console.error("Could not publish recovered collection", snapshotError));
     }
     await backupChoice(`${restoring ? "Restore" : "Backup"} failed: ${error.message || error}`);
@@ -2752,8 +2760,7 @@ async function clearLocalCollectionAction() {
     renderNoteList();
     loadActiveNote({ reloadSecondary: true });
     refreshTrashUi();
-    mcpCollectionId = window.crypto.randomUUID();
-    cancelScheduledMcpSnapshotUpdates();
+    rotateMcpCollectionId();
     await syncMcpSnapshot().catch(error => console.error("Could not publish local collection after clearing", error));
   };
   backdrop.style.display = "flex";
@@ -3755,8 +3762,7 @@ async function recoverLocalCollection(replace = false) {
       renderNoteList();
       activeNoteId = notes[0]?.id ?? null;
       loadActiveNote({ reloadSecondary: true });
-      mcpCollectionId = window.crypto.randomUUID();
-      cancelScheduledMcpSnapshotUpdates();
+      rotateMcpCollectionId();
       await syncMcpSnapshot().catch(error => console.error("Could not publish recovered collection", error));
     } finally {
       endCollectionTransition(transition);
@@ -3778,7 +3784,7 @@ async function recoverLocalCollection(replace = false) {
         }
       }) : localCollection.load();
       // Requests observed before recovery must not write into the reloaded collection.
-      mcpCollectionId = window.crypto.randomUUID();
+      rotateMcpCollectionId();
       loadLocalCollection(saved);
       if (!localCollection.blocked()) {
         notes = normalizeNoteFolderAssignments(notes, folders);
@@ -3901,8 +3907,7 @@ async function switchMcpCollection(operation, action) {
     changed = await operation();
   } finally {
     if (changed || activeDbPath !== previousPath) {
-      mcpCollectionId = window.crypto.randomUUID();
-      cancelScheduledMcpSnapshotUpdates();
+      rotateMcpCollectionId();
     }
     try {
       await syncMcpSnapshot();
