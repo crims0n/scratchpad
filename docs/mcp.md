@@ -64,6 +64,9 @@ contains only MCP messages. Closing the client's input or disabling access
 ends the background instance. Reconnect the client after restarting Scratchpad
 or re-enabling access.
 
+Scratchpad supports up to 32 authenticated sessions and admits handshakes
+separately. If all session slots are in use, reconnect after a client disconnects.
+
 This replaces the earlier Streamable HTTP configuration: remove the old URL
 and authorization header and configure a local stdio server instead. Clients
 that accept only remote URLs cannot use this mode. A cloud-hosted connector
