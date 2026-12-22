@@ -182,6 +182,7 @@ The app displays `Cmd` on macOS and `Ctrl` on Windows or Linux.
 | `Cmd + Shift + Z` (macOS) / `Ctrl + Y` (Windows/Linux) | Redo in the active editor |
 | `Ctrl + Shift + Z` (Linux) | Alternative Redo shortcut |
 | `Cmd/Ctrl + B` | Toggle the sidebar |
+| `Cmd/Ctrl + K` | Open Quick Switcher, including in Focus Mode |
 | `Cmd/Ctrl + \` | Toggle two-note side-by-side editing |
 | `Alt + ↑` / `Alt + ↓` | Move a list branch, or the active sidebar note outside a list |
 | `Cmd/Ctrl + F` | Open or close Find |
@@ -199,6 +200,8 @@ The app displays `Cmd` on macOS and `Ctrl` on Windows or Linux.
 | `Cmd/Ctrl + /` or `F1` | Open or close Help and Reference |
 | `Tab` / `Shift + Tab` | Switch topics while Help is open |
 | `Escape` | Close the active modal or Find bar, or leave Focus Mode |
+
+In Quick Switcher, search the current collection by title, folder, or format badge. Use `↑` and `↓` to select, `Enter` to open in the active pane, or `Cmd/Ctrl + Enter` to open side-by-side. `Escape` returns focus to where you were.
 
 ## Markdown editing
 

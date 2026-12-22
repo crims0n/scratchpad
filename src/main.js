@@ -20,6 +20,7 @@ import { renderMarkdown, resolveLinkAction, sanitizeMarkdownHtml } from "./markd
 import { downloadNoteFile, noteExportFilename } from "./note-export.js";
 import { buildNoteHtml, htmlExportFilename, HTML_EXPORT_COLORS } from "./note-html-export.js";
 import { printNoteDocument } from "./note-print.js";
+import { createQuickSwitcher } from "./quick-switcher.js";
 import { createSidebarUi } from "./sidebar-ui.js";
 import { createNoteFormatDetector } from "./note-format.js";
 import { ACTIVE_TEXT_PROPERTIES, DERIVED_THEME_PROPERTIES, deriveThemeSurfaceColors, isValidColor } from "./theme-colors.js";
@@ -1031,6 +1032,49 @@ function clearEmptyCollectionUi() {
 const getNoteFormat = createNoteFormatDetector();
 const FORMAT_NAMES = { MD: "Markdown", TXT: "Plain Text" };
 
+const quickSwitcherBackdrop = document.getElementById("quick-switcher-backdrop");
+const quickSwitcher = createQuickSwitcher({
+  backdrop: quickSwitcherBackdrop,
+  getState: () => ({
+    notes, folders, currentNoteId: isSplitNoteMode && activePane === "secondary" ? secondaryNoteId : activeNoteId
+  }),
+  getNoteFormat,
+  onSelect: openQuickSwitcherNote,
+  onVisibilityChange: syncAppInert,
+  trapModalFocus
+});
+
+function openQuickSwitcher(opener = document.activeElement) {
+  if (isCollectionTransitionBusy() || isAppModalOpen()) return;
+  toggleActionsDropdown(false);
+  hideContextMenu();
+  quickSwitcher.open(actionsDropdown.contains(opener) ? actionsBtn : opener);
+}
+
+function openQuickSwitcherNote(noteId, toSecondary) {
+  if (isCollectionTransitionBusy() || !notes.some(note => note.id === noteId)) {
+    return "This scratchpad is no longer available.";
+  }
+  if (toSecondary && noteId === activeNoteId) {
+    return "Choose a different scratchpad to open side-by-side.";
+  }
+  quickSwitcher.close({ restoreFocus: false });
+  if (currentLayoutMode === "preview") setLayoutMode("edit");
+
+  if (toSecondary || (isSplitNoteMode && activePane === "secondary" && noteId !== activeNoteId)) {
+    openNoteInSecondaryPane(noteId);
+  } else {
+    if (noteId !== activeNoteId) selectPrimaryNote(noteId);
+    primaryEditor.focus();
+  }
+}
+
+function selectPrimaryNote(noteId) {
+  activeNoteId = noteId;
+  sidebarUi.selectActive(noteId);
+  loadActiveNote();
+}
+
 const sidebarUi = createSidebarUi({
   noteList, sidebar, searchInput, splitDropOverlay, getNoteFormat,
   getState: () => ({
@@ -1044,9 +1088,7 @@ const sidebarUi = createSidebarUi({
       if (isSplitNoteMode && activePane === "secondary") {
         openNoteInSecondaryPane(noteId);
       } else {
-        activeNoteId = noteId;
-        sidebarUi.selectActive(noteId);
-        loadActiveNote();
+        selectPrimaryNote(noteId);
       }
     },
     openToSide(noteId) {
@@ -1963,6 +2005,7 @@ async function ensureMcpWriteListener() {
     } catch (error) {
       console.error("Could not deliver MCP write result; client can retry its requestId", error);
     }
+    quickSwitcher.refresh();
   });
   releaseOnPageExit(mcpWriteListener);
 }
@@ -2584,6 +2627,17 @@ function attachEventListeners() {
   for (const type of ["click", "dblclick", "contextmenu", "keydown", "beforeinput", "paste", "drop", "pointerdown"]) {
     document.addEventListener(type, blockTransitionInput, true);
   }
+  document.getElementById("quick-switcher-menu-btn").addEventListener("click", () => openQuickSwitcher(actionsBtn));
+  // Capture the launcher before the editor or an open dialog handles the key.
+  document.addEventListener("keydown", event => {
+    const launch = (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey
+      && event.key.toLowerCase() === "k" && !event.isComposing;
+    if (launch || (quickSwitcher.isOpen() && !quickSwitcherBackdrop.contains(event.target))) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (launch && !event.repeat) openQuickSwitcher();
+    }
+  }, true);
   document.getElementById("local-recovery-export-btn").addEventListener("click", exportLocalRecovery);
   document.getElementById("local-recovery-retry-btn").addEventListener("click", () => recoverLocalCollection());
   document.getElementById("local-recovery-replace-btn").addEventListener("click", () => {
@@ -3192,6 +3246,7 @@ function endCollectionTransition(transition) {
 
 function refreshCollectionTransitionUi() {
   hideContextMenu();
+  if (isCollectionTransitionBusy()) quickSwitcher.close({ restoreFocus: false });
   refreshEditorAvailability();
 }
 
@@ -3212,9 +3267,7 @@ function setRecoveryRequiredState() {
 }
 
 function refreshEditorAvailability() {
-  // All collection operations, including backup and native quit, share this
-  // single UI writer. Modal controls live outside #app and remain operable.
-  appContainer.inert = isCollectionTransitionBusy();
+  syncAppInert();
   const locked = isCollectionMutationBlocked();
   const hasPrimaryNote = notes.some(note => note.id === activeNoteId);
   const hasSecondaryNote = secondaryNoteId !== activeNoteId && notes.some(note => note.id === secondaryNoteId);
@@ -3227,6 +3280,11 @@ function refreshEditorAvailability() {
     : "Choose a different scratchpad to use this pane.";
   secondaryNoteTitle.placeholder = hasSecondaryNote ? "Untitled Scratchpad" : "No note selected";
   document.getElementById("empty-collection-prompt").hidden = hasPrimaryNote || isLocalRecoveryBlocked();
+}
+
+function syncAppInert() {
+  // Modal controls live outside #app and remain operable.
+  appContainer.inert = isCollectionTransitionBusy() || quickSwitcher.isOpen();
 }
 
 function refreshLocalRecoveryUi() {
@@ -4050,11 +4108,7 @@ function activateFindResult(button, focusEditor) {
   const matchStart = Number(button.dataset.matchStart);
   const matchEnd = Number(button.dataset.matchEnd);
 
-  if (noteId !== activeNoteId) {
-    activeNoteId = noteId;
-    sidebarUi.selectActive(noteId);
-    loadActiveNote();
-  }
+  if (noteId !== activeNoteId) selectPrimaryNote(noteId);
 
   const matchIndex = findMatches.findIndex(
     (match) => match.start === matchStart && match.end === matchEnd
@@ -5004,7 +5058,7 @@ function cycleHelpTab(backwards = false) {
 // About Modal Logic
 // ----------------------------------------------------
 function openAboutModal() {
-  if (isAboutModalOpen) return;
+  if (isAppModalOpen()) return;
   aboutModalPreviousFocus = document.activeElement;
   isAboutModalOpen = true;
   aboutModalBackdrop.style.display = "flex";
