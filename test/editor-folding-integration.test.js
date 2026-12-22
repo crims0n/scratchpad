@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import assert from "node:assert/strict";
 import test from "node:test";
-import { bootApp, getAppElement } from "./helpers/app-harness.js";
+import { getEditorFoldAtLine } from "../src/editor-folding.js";
+import { jsonParser, markdownParser } from "../src/vendor/codemirror.js";
+import { bootApp, getAppElement, waitForAppCondition } from "./helpers/app-harness.js";
+
+const waitForFold = (editor, line) => waitForAppCondition(() => getEditorFoldAtLine(editor.view.state, line));
 
 const source = '{\n  "items": [\n    "hidden needle",\n    "second"\n  ]\n}';
 const notes = [
@@ -13,7 +17,7 @@ test("fold controls hide source without changing saves, copying, or text undo; F
   const app = await bootApp({ storage: { scratchpad_notes: notes } });
   const editor = getAppElement("editor");
   editor.applyEdit({ value: source.replace("second", "edited"), selectionStart: 0, selectionEnd: 0 });
-  await app.settle(40);
+  await waitForFold(editor, 1);
   const edited = editor.value;
   let inputs = 0;
   editor.addEventListener("input", () => inputs += 1);
@@ -62,11 +66,13 @@ test("folds belong to the collection, note, and pane; Compare expands both panes
   primary.toggleFold(1);
   document.querySelector('.note-item[data-id="two"]').click();
   assert.equal(primary.foldedRanges.length, 0, "equal text in another note does not inherit folds");
+  await waitForFold(primary, 2);
   primary.toggleFold(2);
   document.querySelector('.note-item[data-id="one"]').click();
   assert.deepEqual(primary.foldedRanges, [{ from: 1, to: source.length - 1 }]);
   app.click("split-note-btn");
   assert.equal(secondary.foldedRanges.length, 0, "the other pane starts independently");
+  await waitForFold(secondary, 2);
   secondary.toggleFold(2);
   app.click("syntax-highlighting-toggle");
   app.click("line-numbers-toggle");
@@ -88,7 +94,7 @@ test("folds belong to the collection, note, and pane; Compare expands both panes
   assert.equal(primary.view.state.doc.lineAt(primary.foldedRanges[0].from).number, 2);
 });
 
-test("edits map valid folds, refresh line counts, and remove unreliable boundaries immediately", async () => {
+test("edits map folds and refresh line counts immediately, then validate boundaries", async () => {
   await bootApp({ instance: 3, storage: { scratchpad_notes: notes } });
   const editor = getAppElement("editor");
   editor.toggleFold(2);
@@ -96,18 +102,25 @@ test("edits map valid folds, refresh line counts, and remove unreliable boundari
   editor.view.dispatch({ changes: { from: pos, insert: '"third",\n    ' } });
   assert.equal(editor.foldedRanges.length, 1);
   assert.match(editor.contentDOM.querySelector(".cm-foldPlaceholder").textContent, /4 lines/);
+  await waitForFold(editor, 2);
+  assert.equal(editor.foldedRanges.length, 1, "validation retains mapped folds with unchanged boundaries");
   const end = editor.value.indexOf("]");
   editor.view.dispatch({ changes: { from: end, to: end + 1 } });
+  await waitForAppCondition(() => !editor.foldedRanges.length);
   assert.equal(editor.foldedRanges.length, 0);
   editor.loadDocument("# First\nbody\n# Next\nend", { format: "MD", foldKey: "md" });
   editor.setPresentation({ format: "MD" });
-  editor.toggleFold(1);
+  await waitForFold(editor, 1);
+  assert.equal(editor.toggleFold(1), true);
   editor.view.dispatch({ changes: { from: editor.value.indexOf("# Next"), to: editor.value.indexOf("# Next") + 2 } });
+  await waitForFold(editor, 1);
   assert.equal(editor.foldedRanges.length, 0, "changed section boundary expands the old heading fold");
   editor.loadDocument("<root>\n<child>\ntext\n</child>\n</root>", { format: "XML" });
-  editor.toggleFold(1);
+  await waitForFold(editor, 1);
+  assert.equal(editor.toggleFold(1), true);
   const closeName = editor.value.indexOf("/child") + 1;
   editor.view.dispatch({ changes: { from: closeName, to: closeName + 5, insert: "other" } });
+  await waitForAppCondition(() => !editor.foldedRanges.length);
   assert.equal(editor.foldedRanges.length, 0, "mismatched XML tags invalidate ancestors");
 });
 
@@ -119,6 +132,7 @@ test("stale cached source is discarded, editors stay read-only, and folds do not
   editor.loadDocument(source.replace("second", "changed"), { foldKey: JSON.stringify([null, "one"]), format: "JSON" });
   assert.equal(editor.foldedRanges.length, 0);
   editor.readOnly = true;
+  await waitForFold(editor, 1);
   assert.equal(editor.toggleFold(1), true, "read-only source can still be folded");
   editor.applyEdit({ value: "blocked", selectionStart: 0, selectionEnd: 0 });
   assert.ok(editor.value.includes("changed"));
@@ -132,6 +146,7 @@ test("compare mode keeps a note's session folds and gives them back when it ends
   const editor = getAppElement("editor");
   editor.loadDocument(source, { format: "JSON", foldKey: "kept" });
   editor.setPresentation({ format: "JSON" });
+  await waitForFold(editor, 2);
   editor.toggleFold(2);
   assert.equal(editor.foldedRanges.length, 1);
   editor.setPresentation({ format: "JSON", compare: true });
@@ -149,6 +164,22 @@ test("compare mode keeps a note's session folds and gives them back when it ends
   editor.setPresentation({ format: "JSON", compare: true });
   editor.setPresentation({ format: "JSON" });
   assert.equal(editor.foldedRanges.length, 0);
+});
+
+test("leaving Compare does not restore a fold invalidated by an edit just before entry", async () => {
+  await bootApp({ instance: 10, storage: { scratchpad_notes: notes } });
+  const editor = getAppElement("editor");
+  editor.loadDocument("# First\nbody\n# Next\nend", { format: "MD", foldKey: "compare" });
+  editor.setPresentation({ format: "MD" });
+  await waitForFold(editor, 1);
+  assert.equal(editor.toggleFold(1), true);
+  const next = editor.value.indexOf("# Next");
+  editor.view.dispatch({ changes: { from: next, to: next + 2 } });
+  editor.setPresentation({ format: "MD", compare: true });
+  assert.equal(editor.foldedRanges.length, 0);
+  await waitForFold(editor, 1);
+  editor.setPresentation({ format: "MD" });
+  assert.equal(editor.foldedRanges.length, 0, "the pending edit changed the saved fold's boundary");
 });
 
 test("presentation updates without a format do not re-send the folding format", async () => {
@@ -177,11 +208,67 @@ test("session folds are remembered for recently left notes only", async () => {
   };
   for (let index = 0; index <= 20; index += 1) {
     visit(`note-${index}`);
-    if (!editor.foldedRanges.length) editor.toggleFold(2);
+    if (!editor.foldedRanges.length) {
+      await waitForFold(editor, 2);
+      assert.equal(editor.toggleFold(2), true);
+    }
   }
   visit("elsewhere");
   visit("note-20");
   assert.equal(editor.foldedRanges.length, 1, "a recent note keeps its folds");
   visit("note-0");
   assert.equal(editor.foldedRanges.length, 0, "the oldest session was dropped");
+});
+
+test("edits coalesce fold work and replacing a document cancels a partially built index", async t => {
+  const app = await bootApp({ instance: 9, storage: { scratchpad_notes: notes } });
+  const editor = getAppElement("editor"), win = app.dom.window;
+  const parseJson = t.mock.method(jsonParser, "startParse");
+  const parseMarkdown = t.mock.method(markdownParser, "startParse");
+  const pending = new Map();
+  let timer = 0;
+  t.mock.method(win, "setTimeout", callback => {
+    pending.set(++timer, callback);
+    return timer;
+  });
+  t.mock.method(win, "clearTimeout", id => pending.delete(id));
+
+  let inputEvents = 0;
+  editor.addEventListener("input", () => inputEvents += 1);
+  assert.equal(editor.toggleFold(2), true);
+  const pos = editor.value.indexOf("needle");
+  for (let i = 0; i < 5; i++) {
+    editor.view.dispatch({ changes: { from: pos, insert: "x" } });
+  }
+  assert.equal(inputEvents, 5);
+  assert.equal(parseJson.mock.callCount(), 0, "even active folds do not parse during an edit");
+  assert.equal(pending.size, 1, "only the latest edit is queued");
+  assert.equal(getEditorFoldAtLine(editor.view.state, 1), null, "old offsets are not offered");
+  assert.equal(editor.foldedRanges.length, 1, "an existing fold stays mapped while work is pending");
+
+  const runNext = () => {
+    const [id, callback] = pending.entries().next().value;
+    pending.delete(id);
+    callback();
+  };
+  let now = 0;
+  const clock = t.mock.method(win.performance, "now", () => now += 5);
+  runNext();
+  clock.mock.restore();
+  assert.equal(parseJson.mock.callCount(), 1);
+  const [[staleContinuation]] = pending;
+  editor.loadDocument("# New note\nText", { format: "MD" });
+  editor.setPresentation({ format: "MD" });
+  assert.equal(pending.has(staleContinuation), false, "setting a new state destroys the old job");
+  while (pending.size) runNext();
+  assert.equal(parseMarkdown.mock.callCount(), 1);
+  assert.deepEqual(getEditorFoldAtLine(editor.view.state, 1), { from: 10, to: 15 });
+  assert.equal(getEditorFoldAtLine(editor.view.state, 2), null);
+  assert.deepEqual(editor.foldedRanges, []);
+  assert.equal(inputEvents, 5, "index updates do not generate text input");
+
+  editor.view.dispatch({ changes: { from: 15, insert: "!" } });
+  assert.equal(pending.size, 1);
+  editor.destroy();
+  assert.equal(pending.size, 0, "destroying a pane cancels its pending work");
 });

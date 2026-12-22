@@ -22,6 +22,14 @@ after(() => previousEditors.forEach(editor => editor.destroy()));
 
 export const settle = (ms = 50) => new Promise((resolve) => setTimeout(resolve, ms));
 
+export async function waitForAppCondition(predicate) {
+  const deadline = performance.now() + 2_000;
+  while (!predicate()) {
+    if (performance.now() >= deadline) throw new Error("Timed out waiting for app state");
+    await settle(5);
+  }
+}
+
 // `storage` seeds local storage before boot; `handlers` maps a Tauri command to
 // the value it should resolve with, or throws to simulate a failing command.
 // `instance` gives the module a distinct URL so a single process can boot the
