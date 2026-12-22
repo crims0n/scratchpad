@@ -186,32 +186,37 @@ export function createMcpWriter(adapter) {
   return { request, reservedFolders: () => pendingFolder ? [pendingFolder] : [] };
 }
 
-// Opaque tokens describe the whole live note, including unsaved content and
-// metadata. Calculating synchronously lets conflict checking and mutation happen
-// in the same JS turn, without a hashing await that could race another edit.
-export function createNoteRevisionTracker(uuid) {
+function createRevisionTracker(uuid, fieldsFor) {
   const revisions = new Map();
   let collection = null;
-  return (note, collectionId) => {
-    if (collection !== collectionId) {
-      revisions.clear();
-      collection = collectionId;
-    }
-    const fingerprint = JSON.stringify([
-      note.title, note.content, note.updatedAt, Boolean(note.isTitleLocked),
-      Boolean(note.isPinned), note.folderId ?? null
-    ]);
-    let entry = revisions.get(note.id);
-    if (!entry || entry.fingerprint !== fingerprint) {
-      entry = { fingerprint, token: uuid() };
-      revisions.set(note.id, entry);
-    }
-    return entry.token;
+  return {
+    revisionFor(item, collectionId) {
+      if (collection !== collectionId) {
+        revisions.clear();
+        collection = collectionId;
+      }
+      const fields = fieldsFor(item);
+      const entry = revisions.get(item.id);
+      if (entry && fields.every((value, index) => value === entry.fields[index])) return entry.token;
+      const token = uuid();
+      revisions.set(item.id, { fields, token });
+      return token;
+    },
+    forget(id) { revisions.delete(id); },
+    clear() { revisions.clear(); }
   };
+}
+
+// Compare live content and metadata synchronously, keeping the original string
+// values instead of allocating a JSON-escaped copy of each note body.
+export function createNoteRevisionTracker(uuid) {
+  return createRevisionTracker(uuid, note => [
+    note.title, note.content, note.updatedAt, Boolean(note.isTitleLocked),
+    Boolean(note.isPinned), note.folderId ?? null
+  ]);
 }
 
 // Folder revisions track names, not membership: moving notes does not rename a folder.
 export function createFolderRevisionTracker(uuid) {
-  const track = createNoteRevisionTracker(uuid);
-  return (folder, collectionId) => track({ id: folder.id, title: folder.name }, collectionId);
+  return createRevisionTracker(uuid, folder => [folder.name]);
 }

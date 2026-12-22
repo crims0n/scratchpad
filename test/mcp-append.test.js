@@ -13,7 +13,8 @@ function harness() {
   let failures = 0;
   const saved = [];
   const adapter = {
-    uuid, state: () => ({ ...state, permissions: { create_note: state.enabled, create_folder: state.enabled, append_to_note: state.editEnabled } }), revision: note => revision(note, state.collectionId),
+    uuid, state: () => ({ ...state, permissions: { create_note: state.enabled, create_folder: state.enabled, append_to_note: state.editEnabled } }),
+    revision: note => revision.revisionFor(note, state.collectionId),
     enqueue: operation => {
       const promise = queue.then(operation);
       queue = promise.catch(() => undefined);
@@ -41,7 +42,9 @@ test("append adds exact text once, preserves metadata, and returns a new revisio
 });
 
 test("live unsaved content and metadata changes invalidate revisions", async () => {
-  for (const change of [note => { note.content += " typed"; }, note => { note.title = "Renamed"; }, note => { note.isPinned = true; }, note => { note.folderId = "moved"; }]) {
+  for (const change of [note => { note.content = "Changed!"; }, note => { note.title = "Renamed"; },
+    note => { note.updatedAt++; }, note => { note.isTitleLocked = false; },
+    note => { note.isPinned = true; }, note => { note.folderId = "moved"; }]) {
     const h = harness();
     change(h.state.notes[0]);
     const before = structuredClone(h.state.notes);
@@ -124,4 +127,23 @@ test("revision tokens remain stable for unchanged notes and expire across collec
   assert.equal(h.adapter.revision(structuredClone(h.state.notes[0])), h.args.expectedRevision);
   h.state.collectionId = "two";
   assert.notEqual(h.adapter.revision(h.state.notes[0]), h.args.expectedRevision);
+});
+
+test("the revision tracker forgets one note or clears the collection without reusing old tokens", () => {
+  let counter = 0;
+  const tracker = createNoteRevisionTracker(() => String(++counter));
+  const note = { id: "n", title: "Note", content: 'First line\n\t"Quoted" 📝', updatedAt: 1 };
+  const other = { ...note, id: "other" };
+  const revision = tracker.revisionFor(note, "one");
+  const otherRevision = tracker.revisionFor(other, "one");
+  assert.equal(tracker.revisionFor({ ...note, isPinned: false, folderId: null }, "one"), revision);
+
+  tracker.forget(note.id);
+  const restoredRevision = tracker.revisionFor({ ...note }, "one");
+  assert.notEqual(restoredRevision, revision);
+  assert.equal(tracker.revisionFor(other, "one"), otherRevision);
+
+  tracker.clear();
+  assert.notEqual(tracker.revisionFor(note, "one"), restoredRevision);
+  assert.notEqual(tracker.revisionFor(other, "one"), otherRevision);
 });

@@ -13,7 +13,7 @@ function harness(operation) {
   let queue = Promise.resolve();
   let saves = 0;
   const adapter = {
-    state: () => state, revision: note => nr(note, state.collectionId), folderRevision: folder => fr(folder, state.collectionId),
+    state: () => state, revision: note => nr.revisionFor(note, state.collectionId), folderRevision: folder => fr.revisionFor(folder, state.collectionId),
     enqueue: action => { const p = queue.then(action); queue = p.catch(() => {}); return p; },
     applyNoteDeletion: note => { state.notes = state.notes.filter(n => n.id !== note.id); state.trash.push({ id: "t", note }); return { id: "t", noteId: note.id }; },
     applyFolderDeletion: folder => { state.folders = state.folders.filter(f => f.id !== folder.id); },
