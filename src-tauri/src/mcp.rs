@@ -36,16 +36,26 @@ const PREVIEW_CHARS: usize = 240;
 const DEFAULT_CONTENT_CHARS: u32 = 20_000;
 const MAX_CONTENT_CHARS: u32 = 100_000;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Snapshot {
     collection_name: String,
     collection_id: String,
-    note_revisions: HashMap<String, String>,
-    folder_revisions: HashMap<String, String>,
-    writes: Arc<WriteBridge>,
-    notes: Vec<Note>,
-    folders: Vec<Folder>,
-    trash: Vec<TrashSummary>,
+    folder_revisions: Arc<HashMap<String, String>>,
+    notes: Vec<Arc<SnapshotNote>>,
+    folders: Arc<[Folder]>,
+    trash: Arc<[TrashSummary]>,
+}
+
+#[derive(Debug)]
+struct SnapshotNote {
+    note: Note,
+    revision: String,
+}
+
+impl Snapshot {
+    fn notes(&self) -> impl Iterator<Item = &Note> {
+        self.notes.iter().map(|entry| &entry.note)
+    }
 }
 
 impl Default for Snapshot {
@@ -53,17 +63,61 @@ impl Default for Snapshot {
         Self {
             collection_name: "Local notes".into(),
             collection_id: String::new(),
-            note_revisions: HashMap::new(),
-            folder_revisions: HashMap::new(),
-            writes: Arc::new(WriteBridge::default()),
+            folder_revisions: Arc::default(),
             notes: Vec::new(),
-            folders: Vec::new(),
-            trash: Vec::new(),
+            folders: Arc::default(),
+            trash: Arc::default(),
         }
     }
 }
 
-type SharedSnapshot = Arc<RwLock<Snapshot>>;
+#[derive(Default)]
+struct SnapshotStore {
+    current: RwLock<Arc<Snapshot>>,
+    writes: Arc<WriteBridge>,
+}
+
+impl SnapshotStore {
+    fn read(&self) -> Result<Arc<Snapshot>, String> {
+        self.current
+            .read()
+            .map(|snapshot| Arc::clone(&snapshot))
+            .map_err(|_| "The MCP note snapshot is unavailable".into())
+    }
+
+    fn replace(&self, snapshot: Snapshot) -> Result<(), String> {
+        let snapshot = Arc::new(snapshot);
+        let previous = {
+            let mut current = self
+                .current
+                .write()
+                .map_err(|_| "The MCP note snapshot is unavailable".to_string())?;
+            std::mem::replace(&mut *current, snapshot)
+        };
+        drop(previous);
+        Ok(())
+    }
+
+    fn update_note(&self, note: Note, revision: String, collection_id: &str) -> Result<(), String> {
+        let mut current = self
+            .current
+            .write()
+            .map_err(|_| "The MCP note snapshot is unavailable".to_string())?;
+        if current.collection_id != collection_id {
+            return Err("Collection changed".into());
+        }
+        let index = current
+            .notes()
+            .position(|existing| existing.id == note.id)
+            .ok_or_else(|| format!("The MCP snapshot has no note with id `{}`", note.id))?;
+        // When a reader holds the old snapshot, copy the note pointers while
+        // sharing the unchanged note bodies and the rest of the collection.
+        Arc::make_mut(&mut current).notes[index] = Arc::new(SnapshotNote { note, revision });
+        Ok(())
+    }
+}
+
+type SharedSnapshot = Arc<SnapshotStore>;
 
 // Requests go to the editor, which owns the live collection and persistence queue.
 // Once dispatched, a missing response leaves the outcome unknown. Retry the same requestId.
@@ -152,8 +206,8 @@ pub(crate) fn set_mcp_permissions(
     tools: Vec<String>,
 ) -> Result<(), String> {
     let permissions = permission_set(tools)?;
-    let snapshot = state.snapshot.read().map_err(|e| e.to_string())?;
-    *snapshot
+    *state
+        .snapshot
         .writes
         .permissions
         .write()
@@ -167,8 +221,8 @@ pub(crate) fn complete_mcp_write(
     ticket: String,
     result: serde_json::Value,
 ) -> Result<(), String> {
-    let snapshot = state.snapshot.read().map_err(|e| e.to_string())?;
-    if let Some(sender) = snapshot
+    if let Some(sender) = state
+        .snapshot
         .writes
         .pending
         .lock()
@@ -194,7 +248,7 @@ pub(crate) struct McpState {
 impl Default for McpState {
     fn default() -> Self {
         Self {
-            snapshot: Arc::new(RwLock::new(Snapshot::default())),
+            snapshot: Arc::default(),
             running: tokio::sync::Mutex::new(None),
         }
     }
@@ -224,21 +278,21 @@ pub(crate) fn update_mcp_snapshot(
         return Err("The MCP collection name cannot be empty".into());
     }
 
-    let mut snapshot = state
-        .snapshot
-        .write()
-        .map_err(|_| "The MCP note snapshot is unavailable".to_string())?;
-    *snapshot = Snapshot {
+    let notes = notes
+        .into_iter()
+        .map(|note| {
+            let revision = note_revisions.get(&note.id).cloned().unwrap_or_default();
+            Arc::new(SnapshotNote { note, revision })
+        })
+        .collect();
+    state.snapshot.replace(Snapshot {
         collection_id,
-        note_revisions,
-        folder_revisions,
-        writes: snapshot.writes.clone(),
+        folder_revisions: Arc::new(folder_revisions),
         collection_name: collection_name.chars().take(200).collect(),
         notes,
-        folders,
-        trash,
-    };
-    Ok(())
+        folders: folders.into(),
+        trash: trash.into(),
+    })
 }
 
 #[tauri::command]
@@ -248,22 +302,7 @@ pub(crate) fn update_mcp_note(
     revision: String,
     collection_id: String,
 ) -> Result<(), String> {
-    let mut snapshot = state
-        .snapshot
-        .write()
-        .map_err(|_| "The MCP note snapshot is unavailable".to_string())?;
-    if snapshot.collection_id != collection_id {
-        return Err("Collection changed".into());
-    }
-    let note_id = note.id.clone();
-    let existing = snapshot
-        .notes
-        .iter_mut()
-        .find(|existing| existing.id == note.id)
-        .ok_or_else(|| format!("The MCP snapshot has no note with id `{}`", note.id))?;
-    *existing = note;
-    snapshot.note_revisions.insert(note_id, revision);
-    Ok(())
+    state.snapshot.update_note(note, revision, &collection_id)
 }
 
 // Reading client configuration never binds a socket or grants agent access.
@@ -314,13 +353,10 @@ pub(crate) async fn start_mcp_server(
     let secret = auth::load_or_create_secret(&secret_path)
         .map_err(|error| format!("Could not load or create the MCP access secret: {error}"))?;
     {
-        let snapshot = state.snapshot.read().map_err(|e| e.to_string())?;
-        *snapshot.writes.app.write().map_err(|e| e.to_string())? = Some(app);
-        *snapshot
-            .writes
-            .permissions
-            .write()
-            .map_err(|e| e.to_string())? = READ_TOOLS.into_iter().map(String::from).collect();
+        let writes = &state.snapshot.writes;
+        *writes.app.write().map_err(|e| e.to_string())? = Some(app);
+        *writes.permissions.write().map_err(|e| e.to_string())? =
+            READ_TOOLS.into_iter().map(String::from).collect();
     }
     let cancellation = CancellationToken::new();
     let task = tokio::spawn(serve_local_connections(
@@ -347,13 +383,9 @@ impl McpState {
         // Keep a new start from granting access until the old server has stopped.
         let mut running = self.running.lock().await;
         {
-            let snapshot = self.snapshot.read().map_err(|e| e.to_string())?;
-            let mut permissions = snapshot
-                .writes
-                .permissions
-                .write()
-                .map_err(|e| e.to_string())?;
-            let mut pending = snapshot.writes.pending.lock().map_err(|e| e.to_string())?;
+            let writes = &self.snapshot.writes;
+            let mut permissions = writes.permissions.write().map_err(|e| e.to_string())?;
+            let mut pending = writes.pending.lock().map_err(|e| e.to_string())?;
             permissions.clear();
             pending.clear();
         }
@@ -898,8 +930,7 @@ fn list_folders_data(snapshot: &Snapshot, limit: u32, offset: u32) -> FoldersPag
             id: folder.id.clone(),
             name: folder.name.clone(),
             note_count: snapshot
-                .notes
-                .iter()
+                .notes()
                 .filter(|note| note.folder_id.as_deref() == Some(folder.id.as_str()))
                 .count(),
         })
@@ -920,8 +951,7 @@ fn list_notes_data(
 ) -> NotesPage {
     let names = folder_names(snapshot);
     let matching: Vec<_> = snapshot
-        .notes
-        .iter()
+        .notes()
         .filter(|note| folder_filter.includes(note))
         .collect();
     let notes = matching
@@ -948,8 +978,7 @@ fn search_notes_data(
     let query = query.to_lowercase();
     let names = folder_names(snapshot);
     let matching: Vec<_> = snapshot
-        .notes
-        .iter()
+        .notes()
         .filter(|note| folder_filter.includes(note))
         .filter(|note| {
             note.title.to_lowercase().contains(&query)
@@ -976,11 +1005,12 @@ fn get_note_data(
     offset: u32,
     limit: u32,
 ) -> Result<NoteDetail, String> {
-    let note = snapshot
+    let entry = snapshot
         .notes
         .iter()
-        .find(|note| note.id == id)
+        .find(|entry| entry.note.id == id)
         .ok_or_else(|| format!("No note exists with id `{id}`."))?;
+    let note = &entry.note;
     let total_length = u32::try_from(note.content.chars().count())
         .map_err(|_| "This note is too large to address with character offsets.".to_string())?;
     if offset > total_length {
@@ -1000,11 +1030,7 @@ fn get_note_data(
     let truncated = end < total_length;
     let names = folder_names(snapshot);
     Ok(NoteDetail {
-        revision: snapshot
-            .note_revisions
-            .get(&note.id)
-            .cloned()
-            .unwrap_or_default(),
+        revision: entry.revision.clone(),
         collection_name: snapshot.collection_name.clone(),
         collection_id: snapshot.collection_id.clone(),
         id: note.id.clone(),
@@ -1052,8 +1078,9 @@ impl ScratchpadServer {
     }
 
     fn is_allowed(&self, operation: &str) -> Result<bool, McpError> {
-        let writes = self.with_snapshot(|s| s.writes.clone())?;
-        let permissions = writes
+        let permissions = self
+            .snapshot
+            .writes
             .permissions
             .read()
             .map_err(|e| McpError::internal_error(e.to_string(), None))?;
@@ -1066,8 +1093,8 @@ impl ScratchpadServer {
         arguments: serde_json::Value,
         cancellation: CancellationToken,
     ) -> Result<CallToolResult, McpError> {
-        let (writes, collection_id) =
-            self.with_snapshot(|s| (s.writes.clone(), s.collection_id.clone()))?;
+        let writes = &self.snapshot.writes;
+        let collection_id = self.with_snapshot(|s| s.collection_id.clone())?;
         let appending = operation == "append_to_note";
         if !self.is_allowed(operation)? {
             return Ok(tool_error(format!(
@@ -1569,45 +1596,55 @@ mod tests {
         Snapshot {
             collection_name: "Project notes".into(),
             collection_id: "test-collection".into(),
-            note_revisions: HashMap::from([("one".into(), "revision-one".into())]),
-            folder_revisions: HashMap::from([("work".into(), "revision-work".into())]),
-            writes: Arc::new(WriteBridge::default()),
-            trash: vec![],
-            folders: vec![Folder {
+            folder_revisions: Arc::new(HashMap::from([("work".into(), "revision-work".into())])),
+            trash: Arc::default(),
+            folders: Arc::from([Folder {
                 id: "work".into(),
                 name: "Work".into(),
-            }],
+            }]),
             notes: vec![
-                Note {
-                    id: "one".into(),
-                    title: "First".into(),
-                    content: "Live unsaved body with café".into(),
-                    updated_at: 20,
-                    is_title_locked: true,
-                    is_pinned: true,
-                    folder_id: Some("work".into()),
-                },
-                Note {
-                    id: "two".into(),
-                    title: "Second".into(),
-                    content: "Other body".into(),
-                    updated_at: 10,
-                    is_title_locked: false,
-                    is_pinned: false,
-                    folder_id: None,
-                },
+                Arc::new(SnapshotNote {
+                    note: Note {
+                        id: "one".into(),
+                        title: "First".into(),
+                        content: "Live unsaved body with café".into(),
+                        updated_at: 20,
+                        is_title_locked: true,
+                        is_pinned: true,
+                        folder_id: Some("work".into()),
+                    },
+                    revision: "revision-one".into(),
+                }),
+                Arc::new(SnapshotNote {
+                    note: Note {
+                        id: "two".into(),
+                        title: "Second".into(),
+                        content: "Other body".into(),
+                        updated_at: 10,
+                        is_title_locked: false,
+                        is_pinned: false,
+                        folder_id: None,
+                    },
+                    revision: String::new(),
+                }),
             ],
         }
     }
 
+    fn shared_snapshot(data: Snapshot) -> SharedSnapshot {
+        let shared = Arc::new(SnapshotStore::default());
+        shared.replace(data).unwrap();
+        shared
+    }
+
     #[tokio::test]
     async fn function_permissions_are_independent_and_reads_can_be_revoked() {
-        let snapshot = Arc::new(RwLock::new(snapshot()));
+        let snapshot = shared_snapshot(snapshot());
         let server = ScratchpadServer::new(snapshot.clone());
         assert!(server.is_allowed("get_note").unwrap());
         assert!(!server.is_allowed("create_note").unwrap());
         assert!(permission_set(vec!["unknown".into()]).is_err());
-        *snapshot.read().unwrap().writes.permissions.write().unwrap() =
+        *snapshot.writes.permissions.write().unwrap() =
             permission_set(vec!["create_note".into()]).unwrap();
         assert!(server.is_allowed("create_note").unwrap());
         assert!(!server.is_allowed("create_folder").unwrap());
@@ -1667,7 +1704,7 @@ mod tests {
                 folder_name: Some("Old folder".into()),
             })
             .collect();
-        let shared = Arc::new(RwLock::new(data));
+        let shared = shared_snapshot(data);
         let server = ScratchpadServer::new(shared.clone());
         let first = server
             .list_trash(Parameters(ListFoldersArgs {
@@ -1698,8 +1735,6 @@ mod tests {
             1
         );
         shared
-            .read()
-            .unwrap()
             .writes
             .permissions
             .write()
@@ -1752,7 +1787,7 @@ mod tests {
 
     #[tokio::test]
     async fn organization_tools_enforce_independent_permissions_and_validate_inputs() {
-        let snapshot = Arc::new(RwLock::new(snapshot()));
+        let snapshot = shared_snapshot(snapshot());
         let server = ScratchpadServer::new(snapshot.clone());
         let cancellation = CancellationToken::new();
         for (operation, args) in [
@@ -1775,7 +1810,7 @@ mod tests {
                 .unwrap()
                 .is_error
                 .unwrap());
-            *snapshot.read().unwrap().writes.permissions.write().unwrap() =
+            *snapshot.writes.permissions.write().unwrap() =
                 permission_set(vec![operation.into()]).unwrap();
             for other in WRITE_TOOLS {
                 assert_eq!(server.is_allowed(other).unwrap(), other == operation);
@@ -1804,14 +1839,7 @@ mod tests {
             assert!(serde_json::to_string(&result)
                 .unwrap()
                 .contains("editor is unavailable"));
-            snapshot
-                .read()
-                .unwrap()
-                .writes
-                .permissions
-                .write()
-                .unwrap()
-                .clear();
+            snapshot.writes.permissions.write().unwrap().clear();
         }
     }
 
@@ -1846,7 +1874,7 @@ mod tests {
     #[tokio::test]
     async fn stopping_revokes_permissions_and_releases_pending_writes() {
         let state = McpState::default();
-        let writes = state.snapshot.read().unwrap().writes.clone();
+        let writes = state.snapshot.writes.clone();
         let (sender, mut receiver) = tokio::sync::oneshot::channel();
         writes
             .pending
@@ -1891,6 +1919,65 @@ mod tests {
         let search = search_notes_data(&snapshot, "CAFÉ", &FolderFilter::All, 50, 0);
         assert_eq!(search.notes.len(), 1);
         assert_eq!(search.notes[0].id, "one");
+    }
+
+    #[test]
+    fn readers_can_keep_a_consistent_snapshot_while_the_editor_publishes() {
+        let shared = shared_snapshot(snapshot());
+        let server = ScratchpadServer::new(shared.clone());
+        shared
+            .writes
+            .permissions
+            .write()
+            .unwrap()
+            .insert("append_to_note".into());
+
+        server
+            .with_snapshot(|original| {
+                assert!(
+                    shared.current.try_write().is_ok(),
+                    "reader holds the store lock"
+                );
+                let mut edited = original.notes[0].note.clone();
+                edited.content = "New unsaved body".into();
+                shared
+                    .update_note(
+                        edited.clone(),
+                        "revision-new".into(),
+                        &original.collection_id,
+                    )
+                    .unwrap();
+
+                let latest = shared.read().unwrap();
+                let read = get_note_data(&latest, "one", 0, 100).unwrap();
+                assert_eq!(read.content, "New unsaved body");
+                assert_eq!(read.revision, "revision-new");
+                assert!(Arc::ptr_eq(&original.notes[1], &latest.notes[1]));
+                assert!(Arc::ptr_eq(&original.folders, &latest.folders));
+                assert!(
+                    search_notes_data(&latest, "café", &FolderFilter::All, 50, 0)
+                        .notes
+                        .is_empty()
+                );
+
+                let mut replacement = snapshot();
+                replacement.collection_id = "replacement".into();
+                shared.replace(replacement).unwrap();
+                assert_eq!(shared.read().unwrap().collection_id, "replacement");
+                assert_eq!(
+                    shared.update_note(edited, "stale".into(), &original.collection_id),
+                    Err("Collection changed".into())
+                );
+                assert!(server.is_allowed("append_to_note").unwrap());
+
+                let search = search_notes_data(original, "café", &FolderFilter::All, 50, 0);
+                assert_eq!(search.collection_id, "test-collection");
+                assert_eq!(search.notes[0].id, "one");
+                let read = get_note_data(original, "one", 0, 100).unwrap();
+                assert_eq!(read.content, "Live unsaved body with café");
+                assert_eq!(read.revision, "revision-one");
+            })
+            .unwrap();
     }
 
     #[test]
@@ -2130,7 +2217,11 @@ mod tests {
                 .unwrap()
                 .is_empty());
         }
-        snapshot.write().unwrap().notes[0].content = "Live café 📝 edit".into();
+        let mut edited = snapshot.read().unwrap().notes[0].note.clone();
+        edited.content = "Live café 📝 edit".into();
+        snapshot
+            .update_note(edited, "revision-live".into(), "test-collection")
+            .unwrap();
         send_json(
             &mut client,
             serde_json::json!({
@@ -2178,8 +2269,6 @@ mod tests {
                 .contains("disabled"));
         }
         snapshot
-            .read()
-            .unwrap()
             .writes
             .permissions
             .write()
@@ -2204,12 +2293,12 @@ mod tests {
 
         assert_eq!(
             note["result"]["structuredContent"]["revision"],
-            "revision-one"
+            "revision-live"
         );
         // Creation permission alone must not authorize modification of a note.
         send_json(&mut client, serde_json::json!({
             "jsonrpc":"2.0", "id":11, "method":"tools/call",
-            "params":{"name":"append_to_note","arguments":{"collectionId":"test-collection","requestId":"a1","noteId":"one","expectedRevision":"revision-one","content":" appended"}}
+            "params":{"name":"append_to_note","arguments":{"collectionId":"test-collection","requestId":"a1","noteId":"one","expectedRevision":"revision-live","content":" appended"}}
         })).await;
         let denied = receive_json(&mut client).await;
         assert_eq!(denied["result"]["isError"], true);
@@ -2218,8 +2307,6 @@ mod tests {
             .unwrap()
             .contains("disabled"));
         snapshot
-            .read()
-            .unwrap()
             .writes
             .permissions
             .write()
@@ -2231,7 +2318,7 @@ mod tests {
         })).await;
         assert!(receive_json(&mut client).await["error"].is_object());
         assert_eq!(
-            snapshot.read().unwrap().notes[0].content,
+            snapshot.read().unwrap().notes[0].note.content,
             "Live café 📝 edit"
         );
 
@@ -2415,7 +2502,7 @@ mod tests {
     ) {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let address = listener.local_addr().unwrap();
-        let snapshot = Arc::new(RwLock::new(snapshot()));
+        let snapshot = shared_snapshot(snapshot());
         let cancellation = CancellationToken::new();
         let task = tokio::spawn(serve_local_connections(
             listener,
