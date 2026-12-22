@@ -8,6 +8,48 @@ import { basename, dirname, join } from "node:path";
 import { assertApplicationBinary, assertArm64Binary, parseRustToolchain, readApplicationHeader, verifyArm64Build } from "../scripts/verify-arm64-build.mjs";
 import { hashFile } from "../scripts/release-verification.mjs";
 
+function workflowJob(workflow, id) {
+  const start = workflow.indexOf(`\n  ${id}:\n`);
+  assert.notEqual(start, -1, `Expected job ${id}`);
+  const next = workflow.slice(start + 1).search(/\n  [\w-]+:\n/);
+  return workflow.slice(start, next === -1 ? undefined : start + 1 + next);
+}
+
+test("ARM64 packaging uses a credential-free executable from the same workflow run", async () => {
+  const [compile, signing, feasibility, restore] = await Promise.all([
+    "workflows/arm64-compile.yml", "workflows/arm64-signing.yml", "workflows/arm64-feasibility.yml",
+    "actions/restore-arm64-executable/action.yml"
+  ].map(file => readFile(new URL(`../.github/${file}`, import.meta.url), "utf8")));
+  assert.doesNotMatch(compile, /environment:|secrets[.:]|id-token:/);
+  assert.match(compile, /tauri -- build --target "\$TARGET" --no-bundle -- --locked/);
+  assert.match(compile, /executable_artifact_id: \$\{\{ steps\.executable\.outputs\.artifact-id \}\}/);
+  assert.match(restore, /artifact-ids: \$\{\{ inputs\.artifact-id \}\}/);
+  assert.match(restore, /digest-mismatch: error/);
+  assert.doesNotMatch(restore, /run-id:|github-token:/);
+  assert.match(restore, /assertArm64Binary\(await readApplicationHeader/);
+
+  for (const platform of ["linux", "windows"]) {
+    const job = workflowJob(signing, `signed-${platform}`);
+    const producer = workflowJob(signing, `compile-${platform}`);
+    assert.match(producer, /uses: \.\/\.github\/workflows\/arm64-compile\.yml/);
+    assert.match(job, /if: github\.event_name == 'workflow_dispatch' && github\.ref == 'refs\/heads\/main'/);
+    assert.match(job, /environment: release-signing/);
+    assert.match(job, new RegExp(`needs\\.compile-${platform}\\.outputs\\.executable_artifact_id`));
+    assert.match(job, /tauri -- bundle --target/);
+    assert.doesNotMatch(job, /tauri -- build|cargo (build|rustc)/);
+    assert.equal(job.includes("id-token: write"), platform === "windows");
+    assert.match(workflowJob(feasibility, `compile-${platform}`), /uses: \.\/\.github\/workflows\/arm64-compile\.yml/);
+  }
+
+  const linux = workflowJob(signing, "signed-linux");
+  assert.match(linux, /--bundles deb\s+- name: Import Linux signing key/);
+  assert.match(linux, /APPIMAGETOOL_SIGN_PASSPHRASE:[^\n]+\n(?: {10}[^\n]+\n)* {8}run:[^\n]+--bundles appimage/);
+  const unsigned = workflowJob(feasibility, "package");
+  assert.match(unsigned, /artifact-id: \$\{\{ needs\[matrix\.compile_job\]\.outputs\.executable_artifact_id \}\}/);
+  assert.match(unsigned, /tauri -- bundle --target/);
+  assert.doesNotMatch(feasibility, /id-token:|environment:|secrets\./);
+});
+
 function elf(machine = 183, type = 2) {
   const bytes = Buffer.alloc(120);
   bytes.write("\x7fELF");
