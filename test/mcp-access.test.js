@@ -97,3 +97,22 @@ test("agent access shares the live collection and can be turned off", async () =
   assert.equal(document.getElementById("actions-dropdown-content").classList.contains("show"), false);
   assert.notEqual(document.getElementById("agent-access-config-btn").style.display, "none");
 });
+
+test("MCP trims workspace names and supplies a display name for a blank filename", async () => {
+  for (const [filename, expected] of [[" Project notes.db ", "Project notes.db"], [" \t ", "Scratchpad workspace"]]) {
+    const app = await bootApp({ instance: 201 + Number(filename.includes("\t")), handlers: {
+      load_workspace_preference: () => `/tmp/${filename}`,
+      load_db_notes: () => [{ id: "workspace-note", title: "Workspace note", content: "", updatedAt: 1 }],
+      start_mcp_server: () => ({ command: "/scratchpad", args: ["--mcp-stdio"] })
+    } });
+    try {
+      app.click("agent-access-toggle-btn");
+      await settle();
+      const snapshot = app.invocations.findLast(({ command }) => command === "update_mcp_snapshot");
+      assert.equal(snapshot.args.collectionName, expected);
+      assert.equal(snapshot.args.notes[0].id, "workspace-note");
+    } finally {
+      app.dom.window.close();
+    }
+  }
+});

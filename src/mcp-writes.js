@@ -3,6 +3,33 @@
 import { isFolderNameAvailable, normalizeFolderName, validFolderId } from "./folders.js";
 import { insertNoteBelowPinned } from "./note-order.js";
 
+const MAX_WRITE_CONTENT_BYTES = 100_000;
+const utf8 = new TextEncoder();
+
+function validText(value, maxCharacters) {
+  return typeof value === "string" && value.trim().length > 0 && [...value].length <= maxCharacters;
+}
+
+function validName(value) {
+  return typeof value === "string" && validText(value.trim(), 200);
+}
+
+function validRevision(value) {
+  return typeof value === "string" && value.trim().length > 0 && utf8.encode(value).length <= 128;
+}
+
+function exceedsContentLimit(content) {
+  return content.length > MAX_WRITE_CONTENT_BYTES || utf8.encode(content).length > MAX_WRITE_CONTENT_BYTES;
+}
+
+function appendContent(body, addition) {
+  if (body.length + addition.length <= MAX_WRITE_CONTENT_BYTES) {
+    const result = body + addition;
+    if (!exceedsContentLimit(result)) return result;
+  }
+  throw new Error("Appended note would exceed 100000 UTF-8 bytes");
+}
+
 // The adapter shares the editor's persistence queue. Keep creations staged until
 // saved, then merge into live state so typing during a disk write is preserved.
 export function createMcpWriter(adapter) {
@@ -26,29 +53,31 @@ export function createMcpWriter(adapter) {
       receipts.clear();
       receiptCollection = state.collectionId;
     }
-    if (typeof args.requestId !== "string" || !args.requestId.trim() || [...args.requestId].length > 128) {
+    if (!validText(args.requestId, 128)) {
       throw new Error("requestId must contain 1-128 characters");
     }
+    const creatingNote = operation === "create_note";
     const appending = operation === "append_to_note";
+    const movingNote = operation === "move_note";
     const deleting = operation === "delete_note" || operation === "delete_folder";
     const changingFolder = operation === "rename_folder" || operation === "delete_folder";
     const changingNote = ["append_to_note", "rename_note", "move_note"].includes(operation);
     const editing = changingNote || changingFolder || deleting;
-    const validText = (text, max = 200) => typeof text === "string" && text.trim() && [...text.trim()].length <= max;
-    if (["create_note", "rename_note"].includes(operation) && !validText(args.title)
-      || ["create_folder", "rename_folder"].includes(operation) && !validText(args.name)) {
+    if (["create_note", "rename_note"].includes(operation) && !validName(args.title)
+      || ["create_folder", "rename_folder"].includes(operation) && !validName(args.name)) {
       throw new Error("Title or name must contain 1-200 characters");
     }
-    const content = args.content ?? "";
-    if (typeof content !== "string" || new TextEncoder().encode(content).length > 100_000) {
+    const content = args.content === undefined ? "" : args.content;
+    if (typeof content !== "string" || exceedsContentLimit(content)) {
       throw new Error("Content must contain at most 100000 UTF-8 bytes");
     }
-    if (editing && (!validText(changingFolder ? args.folderId : args.noteId) || !validText(args.expectedRevision, 128))) {
+    if (editing && (!validText(changingFolder ? args.folderId : args.noteId, 200) || !validRevision(args.expectedRevision))) {
       throw new Error("Editing requires an existing ID and an expectedRevision from get_note or list_folders");
     }
     if (appending && !content.length) throw new Error("Appending requires nonempty content");
-    if (operation === "move_note" && args.folderId !== null && !validText(args.folderId)) {
-      throw new Error("Moving requires folderId: an existing folder ID or null for top level");
+    const destinationFolderId = creatingNote ? args.folderId ?? null : args.folderId;
+    if ((creatingNote || movingNote) && destinationFolderId !== null && !validText(destinationFolderId, 200)) {
+      throw new Error("folderId must be an existing folder ID or null for top level");
     }
     const fingerprint = JSON.stringify([operation, args.noteId ?? null, args.title ?? null, args.name ?? null,
       content, args.folderId ?? null, args.expectedRevision ?? null]);
@@ -106,13 +135,13 @@ export function createMcpWriter(adapter) {
               item = { ...item, name };
               adapter.applyFolderChange(item);
             } else {
-              if (operation === "move_note" && args.folderId !== null && !validFolderId(args.folderId, current.folders)) {
+              if (movingNote && destinationFolderId !== null && !validFolderId(destinationFolderId, current.folders)) {
                 throw new Error("Destination folder does not exist");
               }
               item = { ...item, updatedAt: Math.max(Date.now(), item.updatedAt + 1),
-                ...(appending ? { content: item.content + content }
+                ...(appending ? { content: appendContent(item.content, content) }
                   : operation === "rename_note" ? { title: args.title.trim(), isTitleLocked: true }
-                    : { folderId: args.folderId }) };
+                    : { folderId: destinationFolderId }) };
               // Apply before yielding so subsequent user edits build on this change.
               adapter.applyNoteChange(item, operation);
             }
@@ -135,12 +164,11 @@ export function createMcpWriter(adapter) {
         }
         let note;
         let folder;
-        if (operation === "create_note") {
-          const folderId = args.folderId ?? null;
-          if (folderId !== null && !validFolderId(folderId, current.folders)) throw new Error("Destination folder does not exist");
+        if (creatingNote) {
+          if (destinationFolderId !== null && !validFolderId(destinationFolderId, current.folders)) throw new Error("Destination folder does not exist");
           note = {
             id: `note_${adapter.uuid()}`, title: args.title.trim(), content,
-            updatedAt: Date.now(), isTitleLocked: true, isPinned: false, folderId
+            updatedAt: Date.now(), isTitleLocked: true, isPinned: false, folderId: destinationFolderId
           };
         } else {
           const name = normalizeFolderName(args.name);

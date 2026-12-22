@@ -93,6 +93,31 @@ test("input bounds include UTF-8 bytes and unknown operations cannot mutate stat
   assert.equal(h.saved.length, 0);
 });
 
+test("creates use character limits for IDs and trimmed titles, with optional destinations", async () => {
+  const h = harness();
+  const folderId = "📝".repeat(200);
+  h.state.folders.push({ id: folderId, name: "Work" });
+  const requestId = "é".repeat(128);
+  const title = "📝".repeat(200);
+  const args = { collectionId: "one", requestId, title: `\uFEFF${title}\u2003`, folderId };
+  for (const invalid of [
+    { requestId: ` ${requestId}` }, { title: `${title}x` }, { title: "\uFEFF" },
+    { folderId: ` ${folderId}` }, { folderId: " " }, { folderId: 5 }, { content: null }
+  ]) {
+    await assert.rejects(h.writer.request("create_note", { ...args, ...invalid }));
+  }
+  assert.equal(h.saved.length, 0);
+  const created = await h.writer.request("create_note", args);
+  assert.equal(created.note.title, title);
+  assert.equal(created.note.folderId, folderId);
+  for (const destination of [undefined, null]) {
+    const result = await h.writer.request("create_note", {
+      ...h.note, requestId: `top-${destination}`, folderId: destination
+    });
+    assert.equal(result.note.folderId, null);
+  }
+});
+
 test("pending folders reserve names only until persistence finishes", async () => {
   const h = harness();
   let release;

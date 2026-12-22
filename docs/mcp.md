@@ -122,10 +122,11 @@ is rejected.
 | `create_note` | Required `title`; optional `content` (empty by default), `folderId` (top level by default) | Saved `note`, including generated ID |
 | `create_folder` | Required `name` | Saved `folder`, including generated ID |
 
-Titles and folder names must contain 1–200 characters after trimming; content
-is limited to 100,000 UTF-8 bytes, within the overall 256 KiB request limit.
-Folder names follow the sidebar's whitespace, duplicate-name, and reserved-name
-rules. Unknown folder IDs are rejected. Explicit note titles are locked against
+Titles and folder names must contain 1–200 characters after trimming. Note
+content is limited to 100,000 UTF-8 bytes, within the overall 256 KiB request
+limit. Folder names follow the sidebar's whitespace, duplicate-name, and
+reserved-name rules. Use a folder ID from `list_folders`, or omit `folderId` or
+pass `null` for a top-level note. Explicit note titles are locked against
 automatic title generation; created notes start unpinned. New items appear in
 the sidebar without changing the selected note or editor focus.
 
@@ -180,8 +181,9 @@ agent access starts.
 1. Call `get_note` and retain its `collectionId`, note `id`, and `revision`.
 2. Call `append_to_note` with those values as `collectionId`, `noteId`, and
    `expectedRevision`, plus a unique `requestId` and the `content` to append.
-3. Include your own separating newlines; the tool appends the supplied text
-   exactly. Each append accepts 1–100,000 UTF-8 bytes.
+3. Include your own separating newlines. The tool appends the supplied text
+   exactly. The resulting note, including existing text and unsaved edits, must
+   fit within 100,000 UTF-8 bytes. This limit applies to MCP appends.
 
 ```json
 {

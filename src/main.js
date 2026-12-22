@@ -2276,7 +2276,7 @@ function toggleActionsDropdown(show) {
 
 function currentMcpCollectionName() {
   if (!activeDbPath) return "Local notes";
-  return activeDbPath.split(/[/\\]/).pop() || "Scratchpad workspace";
+  return activeDbPath.split(/[/\\]/).pop().trim() || "Scratchpad workspace";
 }
 
 function mcpSnapshotArguments() {

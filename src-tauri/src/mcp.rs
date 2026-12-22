@@ -35,6 +35,17 @@ const MAX_PAGE_SIZE: u32 = 200;
 const PREVIEW_CHARS: usize = 240;
 const DEFAULT_CONTENT_CHARS: u32 = 20_000;
 const MAX_CONTENT_CHARS: u32 = 100_000;
+const MAX_WRITE_CONTENT_BYTES: usize = 100_000;
+
+fn trim_mcp_text(value: &str) -> &str {
+    // Match JavaScript String.trim() in the editor. ECMAScript counts the
+    // byte-order mark as whitespace and excludes the Unicode next-line character.
+    value.trim_matches(|c: char| c == '\u{feff}' || (c != '\u{85}' && c.is_whitespace()))
+}
+
+fn valid_mcp_text(value: &str, max_chars: usize) -> bool {
+    !trim_mcp_text(value).is_empty() && value.chars().count() <= max_chars
+}
 
 #[derive(Clone, Debug)]
 struct Snapshot {
@@ -273,7 +284,7 @@ pub(crate) fn update_mcp_snapshot(
     folders: Vec<Folder>,
     trash: Vec<TrashSummary>,
 ) -> Result<(), String> {
-    let collection_name = collection_name.trim();
+    let collection_name = trim_mcp_text(&collection_name);
     if collection_name.is_empty() {
         return Err("The MCP collection name cannot be empty".into());
     }
@@ -586,7 +597,7 @@ struct AppendNoteArgs {
     note_id: String,
     /// Opaque revision returned by get_note; conflicts require rereading.
     expected_revision: String,
-    /// Exact text to append (1-100000 UTF-8 bytes). Include your own newlines.
+    /// Exact text to append. The resulting note must fit within 100000 UTF-8 bytes. Include your own newlines.
     content: String,
 }
 
@@ -688,7 +699,7 @@ struct CreateNoteArgs {
     /// Markdown content, at most 100000 UTF-8 bytes. Defaults to empty.
     #[serde(default)]
     content: String,
-    /// Existing destination folder ID. Omit for top level.
+    /// Existing destination folder ID. Omit or pass null for top level.
     folder_id: Option<String>,
 }
 
@@ -1107,7 +1118,7 @@ impl ScratchpadServer {
             ));
         }
         let request_id = arguments["requestId"].as_str().unwrap_or_default();
-        if request_id.trim().is_empty() || request_id.chars().count() > 128 {
+        if !valid_mcp_text(request_id, 128) {
             return Err(McpError::invalid_params(
                 "requestId must contain 1-128 characters",
                 None,
@@ -1129,43 +1140,47 @@ impl ScratchpadServer {
             .as_str()
             .unwrap_or_default();
             let revision = arguments["expectedRevision"].as_str().unwrap_or_default();
-            if id.trim().is_empty()
-                || id.chars().count() > 200
-                || revision.trim().is_empty()
+            if !valid_mcp_text(id, 200)
+                || trim_mcp_text(revision).is_empty()
                 || revision.len() > 128
             {
                 return Err(McpError::invalid_params("Editing requires an existing ID and expectedRevision from get_note or list_folders", None));
             }
         }
+        if matches!(operation, "create_note" | "move_note") {
+            let valid = match arguments.get("folderId") {
+                None => operation == "create_note",
+                Some(serde_json::Value::Null) => true,
+                Some(id) => valid_mcp_text(id.as_str().unwrap_or_default(), 200),
+            };
+            if !valid {
+                return Err(McpError::invalid_params(
+                    "folderId must be an existing folder ID or null for top level",
+                    None,
+                ));
+            }
+        }
         if appending {
             let content = arguments["content"].as_str().unwrap_or_default();
-            if content.is_empty() || content.len() > 100_000 {
+            if content.is_empty() || content.len() > MAX_WRITE_CONTENT_BYTES {
                 return Err(McpError::invalid_params(
                     "Appending requires 1-100000 UTF-8 bytes of content",
                     None,
                 ));
             }
-        } else if operation == "move_note" {
-            if !arguments["folderId"].is_null() {
-                let id = arguments["folderId"].as_str().unwrap_or_default();
-                if id.trim().is_empty() || id.chars().count() > 200 {
-                    return Err(McpError::invalid_params(
-                        "folderId must be an existing folder ID or null for top level",
-                        None,
-                    ));
-                }
-            }
-        } else if !deleting {
+        } else if operation != "move_note" && !deleting {
             let field = if operation == "create_note" || operation == "rename_note" {
                 "title"
             } else {
                 "name"
             };
-            let name = arguments[field].as_str().unwrap_or_default().trim();
-            if name.is_empty()
-                || name.chars().count() > 200
-                || arguments["content"].as_str().unwrap_or_default().len() > 100_000
-            {
+            let name = trim_mcp_text(arguments[field].as_str().unwrap_or_default());
+            let valid_content = arguments.get("content").is_none_or(|value| {
+                value
+                    .as_str()
+                    .is_some_and(|content| content.len() <= MAX_WRITE_CONTENT_BYTES)
+            });
+            if !valid_mcp_text(name, 200) || !valid_content {
                 return Err(McpError::invalid_params("Name/title must contain 1-200 characters and content at most 100000 UTF-8 bytes", None));
             }
         }
@@ -1840,6 +1855,75 @@ mod tests {
                 .unwrap()
                 .contains("editor is unavailable"));
             snapshot.writes.permissions.write().unwrap().clear();
+        }
+    }
+
+    #[tokio::test]
+    async fn write_validation_matches_editor_character_and_byte_limits() {
+        let shared = shared_snapshot(snapshot());
+        shared
+            .writes
+            .permissions
+            .write()
+            .unwrap()
+            .extend(["create_note".into(), "move_note".into()]);
+        let server = ScratchpadServer::new(shared);
+        let cancellation = CancellationToken::new();
+        let folder_id = "📝".repeat(200);
+        let title = "📝".repeat(200);
+        let request_id = "é".repeat(128);
+        let create = serde_json::json!({
+            "collectionId": "test-collection", "requestId": request_id,
+            "title": format!("\u{feff}{title}\u{2003}"), "folderId": folder_id
+        });
+        let mut omitted = create.clone();
+        omitted.as_object_mut().unwrap().remove("folderId");
+        let mut top_level = create.clone();
+        top_level["folderId"] = serde_json::Value::Null;
+        for args in [create.clone(), omitted, top_level] {
+            let result = server
+                .write("create_note", args, cancellation.clone())
+                .await
+                .unwrap();
+            assert!(serde_json::to_string(&result)
+                .unwrap()
+                .contains("editor is unavailable"));
+        }
+        for (field, value) in [
+            ("requestId", serde_json::json!(format!(" {request_id}"))),
+            ("title", serde_json::json!(format!("{title}x"))),
+            ("title", serde_json::json!("\u{feff}")),
+            ("folderId", serde_json::json!(format!(" {folder_id}"))),
+            ("folderId", serde_json::json!(" ")),
+            ("folderId", serde_json::json!(5)),
+            ("content", serde_json::Value::Null),
+        ] {
+            let mut args = create.clone();
+            args[field] = value;
+            assert!(server
+                .write("create_note", args, cancellation.clone())
+                .await
+                .is_err());
+        }
+
+        let mut moving = serde_json::json!({
+            "collectionId": "test-collection", "requestId": "move",
+            "noteId": "one", "expectedRevision": "é".repeat(64), "folderId": null
+        });
+        let valid = server
+            .write("move_note", moving.clone(), cancellation.clone())
+            .await
+            .unwrap();
+        assert!(serde_json::to_string(&valid)
+            .unwrap()
+            .contains("editor is unavailable"));
+        for revision in ["é".repeat(65), format!(" {}", "x".repeat(128))] {
+            moving["expectedRevision"] = serde_json::json!(revision);
+            let error = server
+                .write("move_note", moving.clone(), cancellation.clone())
+                .await
+                .unwrap_err();
+            assert!(error.message.contains("Editing requires"));
         }
     }
 
