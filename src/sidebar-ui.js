@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { UNFILED_SECTION_ID, groupNotesByFolder, noteSectionId } from "./folders.js";
+import { PINNED_SECTION_ID, UNFILED_SECTION_ID, groupNotesByFolder, noteSectionId } from "./folders.js";
 import { isNotePinned } from "./note-order.js";
 import { getNotePreview } from "./note-preview.js";
 
@@ -71,7 +71,7 @@ export function createSidebarUi({
     window.addEventListener("blur", onBlur);
   }
 
-  function createNoteRow(note, state) {
+  function createNoteRow(note, sectionId, state) {
     const item = document.createElement("li");
     item.className = "note-item";
     item.dataset.id = note.id;
@@ -100,7 +100,7 @@ export function createSidebarUi({
     `;
     const row = {
       item,
-      sectionId: noteSectionId(note, state.folders),
+      sectionId,
       title: item.querySelector(".note-item-title"),
       pin: item.querySelector(".note-item-pin"),
       remove: item.querySelector(".note-item-delete"),
@@ -407,7 +407,7 @@ export function createSidebarUi({
     const sectionList = document.createElement("ul");
     sectionList.className = "note-folder-notes";
     sectionList.setAttribute("aria-label", `${name} notes`);
-    sectionNotes.forEach((note) => sectionList.appendChild(createNoteRow(note, state)));
+    sectionNotes.forEach((note) => sectionList.appendChild(createNoteRow(note, id, state)));
     section.appendChild(sectionList);
     noteList.appendChild(section);
   }
@@ -462,7 +462,7 @@ export function createSidebarUi({
     const { notes, folders, isCreatingFolder, editingFolderId } = state;
     renderedActiveId = state.activeNoteId;
     const { pinned, byFolder, topLevel } = groupNotesByFolder(notes.filter((note) => matches(note, renderedQuery)), folders);
-    pinned.forEach((note) => noteList.appendChild(createNoteRow(note, state)));
+    pinned.forEach((note) => noteList.appendChild(createNoteRow(note, PINNED_SECTION_ID, state)));
     if (pinned.length) appendDivider("pinned-notes-divider");
     if (isCreatingFolder) renderFolderEditor();
 
@@ -478,7 +478,7 @@ export function createSidebarUi({
       renderedFolders += 1;
     }
     if (renderedFolders && topLevel.length) appendDivider("top-level-notes-divider");
-    topLevel.forEach((note) => noteList.appendChild(createNoteRow(note, state)));
+    topLevel.forEach((note) => noteList.appendChild(createNoteRow(note, UNFILED_SECTION_ID, state)));
   }
 
   function rowAt(target) {
