@@ -94,139 +94,40 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/prepare-stable-release.mjs >> "$GITHUB_OUTPUT"
 
-  build:
-    name: Build and verify signed files (${{ matrix.release_platform }}-${{ matrix.architecture }})
-    needs: [validate, prepare]
+  compile:
+    needs: prepare
+    uses: ./.github/workflows/compile-stable.yml
+
+  sign-macos:
+    name: Bundle and verify signed files (macos-universal)
+    needs: [validate, prepare, compile]
+    if: github.ref == 'refs/heads/main'
+    runs-on: macos-latest
+    environment: release-signing
+    permissions:
+      contents: read
     env:
       RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
       RELEASE_VERSION: ${{ needs.validate.outputs.version }}
-      RELEASE_ARCHITECTURE: ${{ matrix.architecture }}
-    permissions:
-      contents: read
-      # Windows signing exchanges GitHub OIDC tokens for Azure Artifact Signing
-      # access; the federated credential only trusts the release-signing
-      # environment (docs/windows-release-signing.md).
-      id-token: write
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: macos-latest
-            args: >-
-              --config src-tauri/tauri.release.conf.json
-              --config src-tauri/tauri.macos-signing.conf.json
-              --target universal-apple-darwin
-              --bundles app,dmg
-              -- --locked
-            release_platform: macos
-            architecture: universal
-            target: universal-apple-darwin
-          - platform: ubuntu-22.04
-            args: >-
-              --config src-tauri/tauri.release.conf.json
-              --target x86_64-unknown-linux-gnu
-              --bundles appimage,deb
-              -- --locked
-            release_platform: linux
-            architecture: x64
-            target: x86_64-unknown-linux-gnu
-          - platform: windows-latest
-            args: >-
-              --config src-tauri/tauri.release.conf.json
-              --config src-tauri/tauri.windows-signing.conf.json
-              --target x86_64-pc-windows-msvc
-              --bundles nsis,msi
-              -- --locked
-            release_platform: windows
-            architecture: x64
-            target: x86_64-pc-windows-msvc
-          - platform: ubuntu-22.04-arm
-            args: >-
-              --config src-tauri/tauri.release.conf.json
-              --target aarch64-unknown-linux-gnu
-              --bundles appimage,deb
-              -- --locked
-            release_platform: linux
-            architecture: arm64
-            target: aarch64-unknown-linux-gnu
-          - platform: windows-11-arm
-            args: >-
-              --config src-tauri/tauri.release.conf.json
-              --config src-tauri/tauri.windows-signing.conf.json
-              --target aarch64-pc-windows-msvc
-              --bundles nsis,msi
-              -- --locked
-            release_platform: windows
-            architecture: arm64
-            target: aarch64-pc-windows-msvc
-
-    runs-on: ${{ matrix.platform }}
-    # Holds the release-signing secrets; protect it with required reviewers
-    # and a main-only deployment branch policy (docs/release-signing.md).
-    environment: release-signing
-
+      RELEASE_PLATFORM: macos
+      RELEASE_ARCHITECTURE: universal
+      TAURI_BUNDLE_DIR: src-tauri/target/universal-apple-darwin/release/bundle
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
-      - name: Install Linux dependencies
-        if: matrix.release_platform == 'linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf xdg-utils squashfs-tools
-
-      - name: Set up Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - name: Prepare stable bundling
+        uses: ./.github/actions/prepare-stable-bundle
         with:
-          node-version: 24
-          cache: npm
-
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c
-        with:
-          toolchain: 1.98.0
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || matrix.target }}
-
-      - name: Cache Rust build artifacts
-        uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          workspaces: ./src-tauri -> target
-
-      - name: Install frontend dependencies
-        run: npm ci --ignore-scripts
-
-      - name: Confirm native release toolchain
-        if: matrix.release_platform != 'macos'
-        run: node scripts/check-native-toolchain.mjs ${{ matrix.architecture }} ${{ matrix.target }}
-
-      - name: Import Linux release-signing key
-        id: signing_key
-        if: matrix.release_platform == 'linux'
-        env:
-          GNUPGHOME: ${{ runner.temp }}/release-signing-gnupg
-          RELEASE_SIGNING_GPG_PRIVATE_KEY: ${{ secrets.RELEASE_SIGNING_GPG_PRIVATE_KEY }}
-          RELEASE_SIGNING_GPG_PASSPHRASE: ${{ secrets.RELEASE_SIGNING_GPG_PASSPHRASE }}
-        run: scripts/import-release-signing-key.sh site/release-signing-key.asc
-
-      - name: Ensure Windows signing runtime
-        if: matrix.release_platform == 'windows'
-        run: ./scripts/ensure-windows-signing-runtime.ps1
-
-      - name: Set up Windows code signing
-        if: matrix.release_platform == 'windows'
-        env:
-          ARTIFACT_SIGNING_ENDPOINT: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
-          ARTIFACT_SIGNING_ACCOUNT: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
-          ARTIFACT_SIGNING_PROFILE: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
-          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
-          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
-        run: ./scripts/setup-windows-signing.ps1 -Description 'Scratchpad'
+          artifact-id: ${{ needs.compile.outputs.macos-universal }}
+          platform: macos
+          architecture: universal
+          target: universal-apple-darwin
 
       - name: Set up macOS code signing
         id: macos_signing
-        if: matrix.platform == 'macos-latest'
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
@@ -236,28 +137,137 @@ jobs:
           APPLE_API_ISSUER: ${{ vars.APPLE_API_ISSUER }}
         run: scripts/setup-macos-signing.sh src-tauri/tauri.macos-signing.conf.json
 
-      - name: Build signed artifacts locally
-        id: tauri
-        uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1
+      - name: Bundle and notarize the macOS app
+        env:
+          TAURI_BUNDLER_DMG_IGNORE_CI: 'true'
+          APPLE_API_ISSUER: ${{ vars.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ vars.APPLE_API_KEY }}
+          APPLE_API_KEY_PATH: ${{ steps.macos_signing.outputs.api_key_path }}
+        run: >-
+          npm run tauri -- bundle --target universal-apple-darwin --bundles app,dmg
+          --config src-tauri/tauri.release.conf.json
+          --config src-tauri/tauri.macos-signing.conf.json
+
+      - name: Archive the notarized macOS app
+        run: tar -czf "$TAURI_BUNDLE_DIR/macos/Scratchpad.app.tar.gz" -C "$TAURI_BUNDLE_DIR/macos" Scratchpad.app
+
+      - name: Stage canonical release filenames
+        id: stage_assets
+        env:
+          RELEASE_ASSETS_DIR: ${{ runner.temp }}/release-assets
+        run: node scripts/stage-release-assets.mjs
+
+      - name: Notarize macOS disk image
+        env:
+          MACOS_SIGNING_IDENTITY: ${{ steps.macos_signing.outputs.identity }}
+          MACOS_SIGNING_TEAM_ID: ${{ steps.macos_signing.outputs.team_id }}
+          MACOS_SIGNING_KEYCHAIN: ${{ steps.macos_signing.outputs.keychain }}
+          APPLE_API_ISSUER: ${{ vars.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ vars.APPLE_API_KEY }}
+          APPLE_API_KEY_PATH: ${{ steps.macos_signing.outputs.api_key_path }}
+        run: scripts/finalize-macos-release.sh --assets-dir "$RUNNER_TEMP/release-assets"
+
+      - name: Remove macOS signing credentials
+        if: always()
+        run: |
+          cleanup_status=0
+          keychain="$RUNNER_TEMP/scratchpad-signing.keychain-db"
+          if [[ -e "$keychain" ]]; then
+            security delete-keychain "$keychain" || cleanup_status=1
+          fi
+          rm -rf "$RUNNER_TEMP/private_keys" "$RUNNER_TEMP/developer-id.p12" || cleanup_status=1
+          exit "$cleanup_status"
+
+      - name: Verify macOS release and record evidence
+        env:
+          MACOS_SIGNING_TEAM_ID: ${{ steps.macos_signing.outputs.team_id }}
+          VERIFICATION_EVIDENCE_PATH: ${{ runner.temp }}/release-verification/macos-universal.json
+        run: |
+          asset_prefix="$RUNNER_TEMP/release-assets/Scratchpad_${RELEASE_VERSION}_universal"
+          scripts/verify-macos-release.sh --team "$MACOS_SIGNING_TEAM_ID" "$asset_prefix.dmg" "$asset_prefix.app.tar.gz"
+          node scripts/release-verification.mjs macos "$asset_prefix.dmg" "$asset_prefix.app.tar.gz"
+
+      - name: Save verified release files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-release-macos-universal
+          path: ${{ runner.temp }}/release-assets/*
+          if-no-files-found: error
+          overwrite: true
+
+      - name: Save hashes of signature-checked files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-verification-macos-universal
+          path: ${{ runner.temp }}/release-verification/macos-universal.json
+          if-no-files-found: error
+          overwrite: true
+
+  sign-linux:
+    name: Bundle and verify signed files (linux-${{ matrix.architecture }})
+    needs: [validate, prepare, compile]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ${{ matrix.runner }}
+    environment: release-signing
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            architecture: x64
+            target: x86_64-unknown-linux-gnu
+          - runner: ubuntu-22.04-arm
+            architecture: arm64
+            target: aarch64-unknown-linux-gnu
+    env:
+      RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
+      RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+      RELEASE_PLATFORM: linux
+      RELEASE_ARCHITECTURE: ${{ matrix.architecture }}
+      TAURI_BUNDLE_DIR: src-tauri/target/${{ matrix.target }}/release/bundle
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Prepare stable bundling
+        uses: ./.github/actions/prepare-stable-bundle
+        with:
+          artifact-id: ${{ needs.compile.outputs[format('linux-{0}', matrix.architecture)] }}
+          platform: linux
+          architecture: ${{ matrix.architecture }}
+          target: ${{ matrix.target }}
+
+      - name: Bundle the DEB
+        run: >-
+          npm run tauri -- bundle --target ${{ matrix.target }} --bundles deb
+          --config src-tauri/tauri.release.conf.json
+
+      - name: Import Linux release-signing key
+        id: signing_key
+        env:
+          GNUPGHOME: ${{ runner.temp }}/release-signing-gnupg
+          RELEASE_SIGNING_GPG_PRIVATE_KEY: ${{ secrets.RELEASE_SIGNING_GPG_PRIVATE_KEY }}
+          RELEASE_SIGNING_GPG_PASSPHRASE: ${{ secrets.RELEASE_SIGNING_GPG_PASSPHRASE }}
+        run: scripts/import-release-signing-key.sh site/release-signing-key.asc
+
+      - name: Bundle and sign the AppImage
         env:
           GNUPGHOME: ${{ runner.temp }}/release-signing-gnupg
           APPIMAGE_EXTRACT_AND_RUN: '1'
-          # Embed a GPG signature in the AppImage; a signing failure fails the build.
-          SIGN: ${{ matrix.release_platform == 'linux' && '1' || '' }}
+          SIGN: '1'
           SIGN_KEY: ${{ steps.signing_key.outputs.fingerprint }}
-          APPIMAGETOOL_SIGN_PASSPHRASE: ${{ matrix.release_platform == 'linux' && secrets.RELEASE_SIGNING_GPG_PASSPHRASE || '' }}
-          APPIMAGETOOL_FORCE_SIGN: ${{ matrix.release_platform == 'linux' && '1' || '' }}
-          # Notarize and staple the macOS app. The signing identity comes from
-          # tauri.macos-signing.conf.json and the keychain imported above.
-          APPLE_API_ISSUER: ${{ matrix.platform == 'macos-latest' && vars.APPLE_API_ISSUER || '' }}
-          APPLE_API_KEY: ${{ matrix.platform == 'macos-latest' && vars.APPLE_API_KEY || '' }}
-          APPLE_API_KEY_PATH: ${{ steps.macos_signing.outputs.api_key_path }}
-        with:
-          uploadUpdaterJson: false
-          args: ${{ matrix.args }}
+          APPIMAGETOOL_SIGN_PASSPHRASE: ${{ secrets.RELEASE_SIGNING_GPG_PASSPHRASE }}
+          APPIMAGETOOL_FORCE_SIGN: '1'
+        run: >-
+          npm run tauri -- bundle --target ${{ matrix.target }} --bundles appimage
+          --config src-tauri/tauri.release.conf.json
 
       - name: Remove release-signing key
-        if: always() && matrix.release_platform == 'linux'
+        if: always()
         env:
           GNUPGHOME: ${{ runner.temp }}/release-signing-gnupg
         run: |
@@ -268,19 +278,107 @@ jobs:
       - name: Stage canonical release filenames
         id: stage_assets
         env:
-          ARTIFACT_PATHS: ${{ steps.tauri.outputs.artifactPaths }}
-          RELEASE_PLATFORM: ${{ matrix.release_platform }}
+          RELEASE_ASSETS_DIR: ${{ runner.temp }}/release-assets
+        run: node scripts/stage-release-assets.mjs
+
+      - name: Inspect native Linux package payloads
+        run: |
+          bash scripts/inspect-linux-packages.sh "$RELEASE_ARCHITECTURE" "$RUNNER_TEMP/release-assets" \
+            "src-tauri/target/${{ matrix.target }}/release/scratchpad" scratchpad "$RUNNER_TEMP/release-inspection"
+
+      - name: Verify Linux embedded signatures and record native package hashes
+        env:
+          SIGNING_KEY_FINGERPRINT: ${{ steps.signing_key.outputs.fingerprint }}
+          VERIFICATION_EVIDENCE_PATH: ${{ runner.temp }}/release-verification/linux-${{ matrix.architecture }}.json
+        run: scripts/sign-linux-release.sh site/release-signing-key.asc --assets-dir "$RUNNER_TEMP/release-assets" --architecture "$RELEASE_ARCHITECTURE" --packages-only
+
+      - name: Save verified release files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-release-linux-${{ matrix.architecture }}
+          path: ${{ runner.temp }}/release-assets/*
+          if-no-files-found: error
+          overwrite: true
+
+      - name: Save hashes of signature-checked files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-verification-linux-${{ matrix.architecture }}
+          path: ${{ runner.temp }}/release-verification/linux-${{ matrix.architecture }}.json
+          if-no-files-found: error
+          overwrite: true
+
+  sign-windows:
+    name: Bundle and verify signed files (windows-${{ matrix.architecture }})
+    needs: [validate, prepare, compile]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ${{ matrix.runner }}
+    environment: release-signing
+    permissions:
+      contents: read
+      # Azure trusts the protected release-signing environment.
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-latest
+            architecture: x64
+            target: x86_64-pc-windows-msvc
+          - runner: windows-11-arm
+            architecture: arm64
+            target: aarch64-pc-windows-msvc
+    env:
+      RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
+      RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+      RELEASE_PLATFORM: windows
+      RELEASE_ARCHITECTURE: ${{ matrix.architecture }}
+      TAURI_BUNDLE_DIR: src-tauri/target/${{ matrix.target }}/release/bundle
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Prepare stable bundling
+        uses: ./.github/actions/prepare-stable-bundle
+        with:
+          artifact-id: ${{ needs.compile.outputs[format('windows-{0}', matrix.architecture)] }}
+          platform: windows
+          architecture: ${{ matrix.architecture }}
+          target: ${{ matrix.target }}
+
+      - name: Ensure Windows signing runtime
+        run: ./scripts/ensure-windows-signing-runtime.ps1
+
+      - name: Set up Windows code signing
+        env:
+          ARTIFACT_SIGNING_ENDPOINT: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
+          ARTIFACT_SIGNING_ACCOUNT: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
+          ARTIFACT_SIGNING_PROFILE: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+        run: ./scripts/setup-windows-signing.ps1 -Description 'Scratchpad'
+
+      - name: Bundle and sign Windows installers
+        run: >-
+          npm run tauri -- bundle --target ${{ matrix.target }} --bundles nsis,msi
+          --config src-tauri/tauri.release.conf.json
+          --config src-tauri/tauri.windows-signing.conf.json
+
+      - name: Stage canonical release filenames
+        id: stage_assets
+        env:
           RELEASE_ASSETS_DIR: ${{ runner.temp }}/release-assets
         run: node scripts/stage-release-assets.mjs
 
       - name: Verify Windows signatures
-        if: matrix.release_platform == 'windows'
         env:
           ARTIFACT_PATHS: ${{ steps.stage_assets.outputs.asset_paths }}
           # The common name on the Artifact Signing certificate. Changing it is
           # a reviewed code change, not a settings change.
           WINDOWS_SIGNING_PUBLISHER: Patrick McDowell
-          VERIFICATION_EVIDENCE_PATH: ${{ runner.temp }}/release-verification/${{ matrix.release_platform }}-${{ matrix.architecture }}.json
+          VERIFICATION_EVIDENCE_PATH: ${{ runner.temp }}/release-verification/windows-${{ matrix.architecture }}.json
         run: |
           $paths = @($env:ARTIFACT_PATHS | ConvertFrom-Json)
           $setup = @($paths | Where-Object { $_ -like '*-setup.exe' })
@@ -292,55 +390,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node scripts/release-verification.mjs windows $setup[0] $msi[0]
 
-      - name: Notarize macOS disk image
-        if: matrix.platform == 'macos-latest'
-        env:
-          MACOS_SIGNING_IDENTITY: ${{ steps.macos_signing.outputs.identity }}
-          MACOS_SIGNING_TEAM_ID: ${{ steps.macos_signing.outputs.team_id }}
-          MACOS_SIGNING_KEYCHAIN: ${{ steps.macos_signing.outputs.keychain }}
-          APPLE_API_ISSUER: ${{ vars.APPLE_API_ISSUER }}
-          APPLE_API_KEY: ${{ vars.APPLE_API_KEY }}
-          APPLE_API_KEY_PATH: ${{ steps.macos_signing.outputs.api_key_path }}
-        run: scripts/finalize-macos-release.sh --assets-dir "$RUNNER_TEMP/release-assets"
-
-      - name: Remove macOS signing credentials
-        if: always() && matrix.platform == 'macos-latest'
-        run: |
-          cleanup_status=0
-          keychain="$RUNNER_TEMP/scratchpad-signing.keychain-db"
-          if [[ -e "$keychain" ]]; then
-            security delete-keychain "$keychain" || cleanup_status=1
-          fi
-          rm -rf "$RUNNER_TEMP/private_keys" "$RUNNER_TEMP/developer-id.p12" || cleanup_status=1
-          exit "$cleanup_status"
-
-      - name: Verify macOS release and record evidence
-        if: matrix.platform == 'macos-latest'
-        env:
-          MACOS_SIGNING_TEAM_ID: ${{ steps.macos_signing.outputs.team_id }}
-          VERIFICATION_EVIDENCE_PATH: ${{ runner.temp }}/release-verification/${{ matrix.release_platform }}-${{ matrix.architecture }}.json
-        run: |
-          asset_prefix="$RUNNER_TEMP/release-assets/Scratchpad_${RELEASE_VERSION}_universal"
-          scripts/verify-macos-release.sh --team "$MACOS_SIGNING_TEAM_ID" "$asset_prefix.dmg" "$asset_prefix.app.tar.gz"
-          node scripts/release-verification.mjs macos "$asset_prefix.dmg" "$asset_prefix.app.tar.gz"
-
-      - name: Inspect native Linux package payloads
-        if: matrix.release_platform == 'linux'
-        run: |
-          bash scripts/inspect-linux-packages.sh "$RELEASE_ARCHITECTURE" "$RUNNER_TEMP/release-assets" \
-            "src-tauri/target/${{ matrix.target }}/release/scratchpad" scratchpad "$RUNNER_TEMP/release-inspection"
-
-      - name: Verify Linux embedded signatures and record native package hashes
-        if: matrix.release_platform == 'linux'
-        env:
-          SIGNING_KEY_FINGERPRINT: ${{ steps.signing_key.outputs.fingerprint }}
-          VERIFICATION_EVIDENCE_PATH: ${{ runner.temp }}/release-verification/linux-${{ matrix.architecture }}.json
-        run: scripts/sign-linux-release.sh site/release-signing-key.asc --assets-dir "$RUNNER_TEMP/release-assets" --architecture "$RELEASE_ARCHITECTURE" --packages-only
-
       - name: Save verified release files
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: signed-release-${{ matrix.release_platform }}-${{ matrix.architecture }}
+          name: signed-release-windows-${{ matrix.architecture }}
           path: ${{ runner.temp }}/release-assets/*
           if-no-files-found: error
           overwrite: true
@@ -348,14 +401,14 @@ jobs:
       - name: Save hashes of signature-checked files
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release-verification-${{ matrix.release_platform }}-${{ matrix.architecture }}
-          path: ${{ runner.temp }}/release-verification/${{ matrix.release_platform }}-${{ matrix.architecture }}.json
+          name: release-verification-windows-${{ matrix.architecture }}
+          path: ${{ runner.temp }}/release-verification/windows-${{ matrix.architecture }}.json
           if-no-files-found: error
           overwrite: true
 
   linux-checksums:
     name: Sign one combined Linux checksum manifest
-    needs: [validate, prepare, build]
+    needs: [validate, prepare, sign-macos, sign-linux, sign-windows]
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-22.04
     environment: release-signing
@@ -433,7 +486,7 @@ jobs:
 
   upload-draft:
     name: Upload verified files to the candidate draft
-    needs: [validate, prepare, build, linux-checksums]
+    needs: [validate, prepare, sign-macos, sign-linux, sign-windows, linux-checksums]
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-22.04
     permissions:

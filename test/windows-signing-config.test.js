@@ -35,8 +35,8 @@ test("signing is not part of the default or platform Tauri config", async () => 
 
 test("the Windows stable build uses the signing config and verifies it", async () => {
   const workflow = await readFile(new URL("../.github/workflows/release.yml", import.meta.url), "utf8");
-  const windowsArgs = /- platform: windows-latest\r?\n\s+args: >-\r?\n((?:[ \t]+--.*\r?\n)+)/.exec(workflow);
-  assert.ok(windowsArgs, "release.yml must have a windows-latest matrix entry");
+  const windowsArgs = /npm run tauri -- bundle --target .* --bundles nsis,msi\r?\n((?:[ \t]+--config .*\r?\n)+)/.exec(workflow);
+  assert.ok(windowsArgs, "release.yml must bundle the Windows EXE and MSI");
   assert.match(windowsArgs[1], new RegExp(`--config ${signingConfigPath.replaceAll(".", "\\.")}`));
   assert.match(workflow, /scripts\/setup-windows-signing\.ps1/);
   assert.match(workflow, /scripts\/verify-windows-release\.ps1/);

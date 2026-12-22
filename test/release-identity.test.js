@@ -39,77 +39,99 @@ test("the renamed Debian package replaces the previously published beta", async 
   assert.deepEqual(config.bundle.linux.deb.replaces, ["scratchpad-beta"]);
 });
 
-test("every stable build selects the production identity without a beta override", async () => {
-  const workflow = await readFile(new URL("../.github/workflows/release.yml", import.meta.url), "utf8");
-  const entries = [...workflow.matchAll(/- platform: (\S+)\r?\n\s+args: >-\r?\n((?:[ \t]+--.*\r?\n)+)/g)];
-  assert.equal(entries.length, 5);
-  for (const [, platform, args] of entries) {
-    const configs = [...args.matchAll(/--config (\S+)/g)].map(match => match[1]);
-    assert.equal(configs[0], "src-tauri/tauri.release.conf.json", platform);
-    assert.equal(configs.some(path => path.includes("beta")), false, platform);
+const workflow = name => readFile(new URL(`../.github/workflows/${name}.yml`, import.meta.url), "utf8");
+
+function job(source, id) {
+  const start = source.indexOf(`\n  ${id}:\n`);
+  assert.notEqual(start, -1, `Expected job ${id}`);
+  const next = source.slice(start + 1).search(/\n  [\w-]+:\n/);
+  return source.slice(start, next === -1 ? undefined : start + 1 + next);
+}
+
+const signJobs = ["sign-macos", "sign-linux", "sign-windows"];
+
+test("all five stable executables compile with the production identity and without signing access", async () => {
+  const [release, matrix, compiler, unsigned] = await Promise.all(
+    ["release", "compile-stable", "compile-executable", "release-bundle-check"].map(workflow));
+  const platforms = ["macos-universal", "linux-x64", "linux-arm64", "windows-x64", "windows-arm64"];
+  for (const target of platforms) {
+    assert.match(job(matrix, target), /uses: \.\/\.github\/workflows\/compile-executable\.yml\s+with:\s+stable: true/);
+    assert.ok(matrix.includes(`jobs.${target}.outputs.executable_artifact_id`));
   }
+  for (const source of [matrix, compiler, unsigned]) {
+    assert.doesNotMatch(source, /secrets[.:]|environment:|id-token:|contents: write/);
+  }
+  assert.match(compiler, /Compile stable executable without bundling[\s\S]*?tauri -- build --target "\$TARGET" --no-bundle\s+--config src-tauri\/tauri\.release\.conf\.json -- --locked/);
+  assert.match(job(release, "compile"), /needs: prepare/);
+  assert.match(job(release, "compile"), /uses: \.\/\.github\/workflows\/compile-stable\.yml/);
+  assert.match(job(unsigned, "compile"), /uses: \.\/\.github\/workflows\/compile-stable\.yml/);
+  assert.match(job(unsigned, "bundle"), /uses: \.\/\.github\/actions\/prepare-stable-bundle/);
+  for (const id of signJobs) {
+    const sign = job(release, id);
+    assert.match(sign, /needs: \[validate, prepare, compile\]/);
+    assert.match(sign, /environment: release-signing/);
+    assert.match(sign, /uses: \.\/\.github\/actions\/prepare-stable-bundle/);
+    assert.match(sign, /artifact-id: \$\{\{ needs\.compile\.outputs/);
+    assert.match(sign, /tauri -- bundle --target/);
+    assert.match(sign, /--config src-tauri\/tauri\.release\.conf\.json/);
+    assert.doesNotMatch(sign, /tauri -- build|cargo (build|rustc)/);
+    assert.equal(sign.includes("id-token: write"), id === "sign-windows");
+  }
+  assert.equal((release.match(/id-token: write/g) || []).length, 1);
+  assert.match(job(release, "sign-linux"), /--bundles deb[^\n]*\n[^]*?Import Linux release-signing key[^]*?APPIMAGETOOL_SIGN_PASSPHRASE:[^\n]*\n[^]*?--bundles appimage/);
   assert.equal(existsSync(new URL("../.github/workflows/beta-release.yml", import.meta.url)), false);
   assert.equal(existsSync(new URL("../src-tauri/tauri.beta.conf.json", import.meta.url)), false);
-  assert.match(workflow, /scripts\/check-stable-release.mjs/);
-  assert.match(workflow, /scripts\/prepare-stable-release.mjs/);
-  assert.match(workflow, /scripts\/verify-release-draft.mjs/);
-  assert.match(workflow, /needs: \[validate, prepare, build, linux-checksums\]/);
+  assert.match(release, /scripts\/check-stable-release.mjs/);
 });
 
 test("repository write access is confined to dependency-free draft preparation, upload and confirmation jobs", async () => {
-  const workflow = await readFile(new URL("../.github/workflows/release.yml", import.meta.url), "utf8");
-  const prepare = workflow.split("  prepare:\n")[1].split("  build:\n")[0];
-  const build = workflow.split("  build:\n")[1].split("  upload-draft:\n")[0];
-  const upload = workflow.split("  upload-draft:\n")[1].split("  verify-draft:\n")[0];
-  const verify = workflow.split("  verify-draft:\n")[1].split("  confirm-draft:\n")[0];
-  const confirm = workflow.split("  confirm-draft:\n")[1];
-  for (const job of [prepare, upload, confirm]) {
-    assert.match(job, /if: github.ref == 'refs\/heads\/main'/);
-    assert.match(job, /contents: write/);
-    assert.doesNotMatch(job, /npm (ci|install|run)|cargo |tauri-action@/);
-    assert.match(job, /GH_TOKEN: \$\{\{ github.token \}\}/);
+  const release = await workflow("release");
+  for (const id of ["prepare", "upload-draft", "confirm-draft"]) {
+    const draft = job(release, id);
+    assert.match(draft, /if: github.ref == 'refs\/heads\/main'/);
+    assert.match(draft, /contents: write/);
+    assert.doesNotMatch(draft, /npm (ci|install|run)|cargo |tauri-action@/);
+    assert.match(draft, /GH_TOKEN: \$\{\{ github.token \}\}/);
   }
-  for (const job of [build, verify]) {
-    assert.match(job, /contents: read/);
-    assert.doesNotMatch(job, /contents: write|(?:GH_TOKEN|GITHUB_TOKEN):|github.token/);
+  for (const id of [...signJobs, "verify-draft", "linux-checksums"]) {
+    const readOnly = job(release, id);
+    assert.match(readOnly, /contents: read/);
+    assert.doesNotMatch(readOnly, /contents: write|(?:GH_TOKEN|GITHUB_TOKEN):|github.token/);
   }
-  assert.equal((workflow.match(/node scripts\/prepare-stable-release.mjs/g) || []).length, 1);
-  for (const job of [build, upload, verify, confirm]) {
-    assert.match(job, /RELEASE_ID: \$\{\{ needs.prepare.outputs.release_id \}\}/);
+  assert.equal((release.match(/contents: write/g) || []).length, 3);
+  assert.equal((release.match(/node scripts\/prepare-stable-release.mjs/g) || []).length, 1);
+  for (const id of [...signJobs, "upload-draft", "verify-draft", "confirm-draft"]) {
+    assert.match(job(release, id), /RELEASE_ID: \$\{\{ needs.prepare.outputs.release_id \}\}/);
   }
-  assert.match(build, /environment: release-signing/);
-  assert.match(build, /id-token: write/);
-  assert.equal((workflow.match(/persist-credentials: false/g) || []).length, 7);
-  assert.equal((workflow.match(/npm ci --ignore-scripts/g) || []).length, 3);
-  assert.equal((build.match(/-- --locked/g) || []).length, 5);
-  assert.doesNotMatch(workflow, /steps\.tauri\.outputs\.releaseId|needs\.build\.outputs\.release_id|gh release download/);
-  assert.doesNotMatch(build, /releaseId:|tagName:|releaseName:|releaseDraft:|releaseCommitish:|releaseBody:|generateReleaseNotes:/);
+  assert.doesNotMatch(release, /tauri-action@|gh release download/);
 });
 
 test("signed files and independent evidence stay within this run and verification uses the downloaded snapshot", async () => {
-  const workflow = await readFile(new URL("../.github/workflows/release.yml", import.meta.url), "utf8");
-  const build = workflow.split("  build:\n")[1].split("  upload-draft:\n")[0];
-  const upload = workflow.split("  upload-draft:\n")[1].split("  verify-draft:\n")[0];
-  const verify = workflow.split("  verify-draft:\n")[1].split("  confirm-draft:\n")[0];
-  const confirm = workflow.split("  confirm-draft:\n")[1];
-  assert.match(build, /node scripts\/stage-release-assets.mjs/);
-  assert.match(build, /ARTIFACT_PATHS: \$\{\{ steps.stage_assets.outputs.asset_paths \}\}/);
-  assert.match(build, /name: signed-release-\$\{\{ matrix.release_platform \}\}-\$\{\{ matrix.architecture \}\}/);
-  assert.match(build, /name: release-verification-\$\{\{ matrix.release_platform \}\}-\$\{\{ matrix.architecture \}\}/);
-  assert.match(upload, /needs: \[validate, prepare, build, linux-checksums\]/);
+  const release = await workflow("release");
+  for (const [platform, arch] of [["macos", "universal"], ["linux", "${{ matrix.architecture }}"], ["windows", "${{ matrix.architecture }}"]]) {
+    const sign = job(release, `sign-${platform}`);
+    assert.match(sign, /node scripts\/stage-release-assets.mjs/);
+    assert.ok(sign.includes(`name: signed-release-${platform}-${arch}`));
+    assert.ok(sign.includes(`name: release-verification-${platform}-${arch}`));
+  }
+  assert.match(job(release, "sign-windows"), /ARTIFACT_PATHS: \$\{\{ steps.stage_assets.outputs.asset_paths \}\}/);
+  const upload = job(release, "upload-draft");
+  assert.match(upload, /needs: \[validate, prepare, sign-macos, sign-linux, sign-windows, linux-checksums\]/);
   assert.match(upload, /pattern: signed-release-\*/);
   assert.match(upload, /node scripts\/upload-release-draft.mjs/);
+  const verify = job(release, "verify-draft");
   assert.match(verify, /needs: \[validate, prepare, upload-draft\]/);
   assert.match(verify, /name: uploaded-draft-\$\{\{ needs.prepare.outputs.release_id \}\}/);
   assert.match(verify, /--release "\$RUNNER_TEMP\/uploaded-draft\/release.json"/);
   assert.match(verify, /--assets-dir "\$RUNNER_TEMP\/uploaded-draft\/assets"/);
   assert.doesNotMatch(verify, /--download|gh api/);
   assert.match(verify, /verified_draft: \$\{\{ steps.verify.outputs.verified_draft \}\}/);
+  const confirm = job(release, "confirm-draft");
   assert.match(confirm, /needs: \[validate, prepare, verify-draft\]/);
   assert.match(confirm, /VERIFIED_DRAFT: \$\{\{ needs.verify-draft.outputs.verified_draft \}\}/);
   assert.match(confirm, /node scripts\/confirm-release-draft.mjs/);
-  assert.equal((workflow.match(/digest-mismatch: error/g) || []).length, 6);
-  assert.doesNotMatch(workflow, /run-id:|github-token:|repository:/);
+  assert.equal((release.match(/digest-mismatch: error/g) || []).length, 6);
+  assert.doesNotMatch(release, /run-id:|github-token:|repository:/);
 });
 
 test("only renamed release installers run the Beta transition", async () => {

@@ -1,16 +1,27 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { appendFile, copyFile, lstat, mkdir } from "node:fs/promises";
+import { appendFile, copyFile, lstat, mkdir, readdir } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { hashFile, platformAssetNames } from "./release-verification.mjs";
 
-// Tauri-action reports the .app directory before creating its .tar.gz archive.
-// Normalize that archive's release name here, without a release-upload token.
+const bundleDirectories = { linux: ["appimage", "deb"], macos: ["dmg", "macos"], windows: ["nsis", "msi"] };
+
+export async function releaseBundlePaths(bundleDir, platform) {
+  const directories = bundleDirectories[platform];
+  if (!bundleDir || !Array.isArray(directories)) throw new Error("Expected a bundle directory and supported release platform");
+  const paths = await Promise.all(directories.map(async format => {
+    const dir = join(bundleDir, format);
+    return (await readdir(dir)).map(name => join(dir, name));
+  }));
+  return paths.flat();
+}
+
+// Normalize the macOS app archive name and copy the exact platform package bytes.
 export async function stageReleaseAssets({ platform, architecture, version, artifactPaths, outputDir }) {
   const names = platformAssetNames(version, platform, architecture).filter(name => !name.startsWith("SHA256SUMS"));
   if (!Array.isArray(artifactPaths) || artifactPaths.some(path => typeof path !== "string" || !path)) {
-    throw new Error("Tauri must return an array of artifact paths");
+    throw new Error("Expected an array of bundle paths");
   }
   const sources = new Map(names.map(name => [name, new Set()]));
   for (let source of artifactPaths) {
@@ -43,9 +54,10 @@ export async function stageReleaseAssets({ platform, architecture, version, arti
 }
 
 async function main() {
-  const files = await stageReleaseAssets({ platform: process.env.RELEASE_PLATFORM, version: process.env.RELEASE_VERSION,
+  const platform = process.env.RELEASE_PLATFORM;
+  const files = await stageReleaseAssets({ platform, version: process.env.RELEASE_VERSION,
     architecture: process.env.RELEASE_ARCHITECTURE,
-    artifactPaths: JSON.parse(process.env.ARTIFACT_PATHS || "null"), outputDir: process.env.RELEASE_ASSETS_DIR });
+    artifactPaths: await releaseBundlePaths(process.env.TAURI_BUNDLE_DIR, platform), outputDir: process.env.RELEASE_ASSETS_DIR });
   if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, `asset_paths=${JSON.stringify(files)}\n`);
 }
 

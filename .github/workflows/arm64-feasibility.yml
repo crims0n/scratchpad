@@ -5,8 +5,8 @@ on:
   pull_request:
     paths:
       - .github/workflows/arm64-feasibility.yml
-      - .github/workflows/arm64-compile.yml
-      - .github/actions/restore-arm64-executable/action.yml
+      - .github/workflows/compile-executable.yml
+      - .github/actions/restore-executable/action.yml
       - test/arm64-build.test.js
       - test/check-versions.test.js
       - src/**
@@ -31,14 +31,14 @@ concurrency:
 
 jobs:
   compile-linux:
-    uses: ./.github/workflows/arm64-compile.yml
+    uses: ./.github/workflows/compile-executable.yml
     with:
       runner: ubuntu-22.04-arm
       target: aarch64-unknown-linux-gnu
       binary: scratchpad-dev
 
   compile-windows:
-    uses: ./.github/workflows/arm64-compile.yml
+    uses: ./.github/workflows/compile-executable.yml
     with:
       runner: windows-11-arm
       target: aarch64-pc-windows-msvc
@@ -94,7 +94,7 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf xdg-utils squashfs-tools
 
       - name: Restore the compiled executable
-        uses: ./.github/actions/restore-arm64-executable
+        uses: ./.github/actions/restore-executable
         with:
           artifact-id: ${{ needs[matrix.compile_job].outputs.executable_artifact_id }}
           platform: ${{ matrix.os }}

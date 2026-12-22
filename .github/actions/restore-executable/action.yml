@@ -1,17 +1,20 @@
-name: Restore the compiled ARM64 executable
-description: Verify and restore a development executable from the current run for Tauri bundling
+name: Restore the compiled executable
+description: Verify and restore an executable from the current run for Tauri bundling
 inputs:
   artifact-id:
     description: Artifact ID returned by the compile job
     required: true
   platform:
-    description: linux or windows
+    description: macos, linux or windows
     required: true
+  architecture:
+    description: universal, arm64 or x64
+    default: arm64
   target:
-    description: The Rust ARM64 target triple used by the compile job
+    description: The target triple used by the compile job
     required: true
   binary:
-    description: The development executable filename
+    description: The application executable filename
     required: true
 runs:
   using: composite
@@ -30,23 +33,32 @@ runs:
       uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with:
         artifact-ids: ${{ inputs.artifact-id }}
-        path: ${{ runner.temp }}/arm64-executable
+        path: ${{ runner.temp }}/compiled-executable
         digest-mismatch: error
 
     - name: Verify architecture and restore the executable
       shell: bash
       env:
-        EXECUTABLE: ${{ runner.temp }}/arm64-executable/${{ inputs.binary }}
+        EXECUTABLE: ${{ runner.temp }}/compiled-executable/${{ inputs.binary }}
         PLATFORM: ${{ inputs.platform }}
+        ARCHITECTURE: ${{ inputs.architecture }}
         TARGET: ${{ inputs.target }}
         BINARY: ${{ inputs.binary }}
       run: |
         node --input-type=module <<'JS'
+        import { execFileSync } from 'node:child_process';
         import { chmod, copyFile, mkdir } from 'node:fs/promises';
         import { join } from 'node:path';
-        import { assertArm64Binary, readApplicationHeader } from './scripts/verify-arm64-build.mjs';
-        const { EXECUTABLE, PLATFORM, TARGET, BINARY } = process.env;
-        assertArm64Binary(await readApplicationHeader(EXECUTABLE, PLATFORM), PLATFORM);
+        import { assertApplicationBinary, readApplicationHeader } from './scripts/verify-arm64-build.mjs';
+        const { EXECUTABLE, PLATFORM, ARCHITECTURE, TARGET, BINARY } = process.env;
+        if (PLATFORM === 'macos') {
+          const slices = execFileSync('lipo', ['-archs', EXECUTABLE], { encoding: 'utf8' }).trim().split(/\s+/);
+          if (!slices.includes('arm64') || !slices.includes('x86_64')) {
+            throw new Error('Expected a universal executable with arm64 and x86_64 slices');
+          }
+        } else {
+          assertApplicationBinary(await readApplicationHeader(EXECUTABLE, PLATFORM), PLATFORM, ARCHITECTURE);
+        }
         const outputDir = join('src-tauri', 'target', TARGET, 'release');
         const output = join(outputDir, BINARY);
         await mkdir(outputDir, { recursive: true });

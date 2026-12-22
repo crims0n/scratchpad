@@ -14,8 +14,8 @@ async function readJson(url) {
 }
 
 function macosArgs(workflow) {
-  const match = /- platform: macos-latest\r?\n\s+args: >-\r?\n((?:[ \t]+--.*\r?\n)+)/.exec(workflow);
-  assert.ok(match, "release.yml must have a macos-latest matrix entry");
+  const match = /npm run tauri -- bundle --target universal-apple-darwin --bundles app,dmg\r?\n((?:[ \t]+--config .*\r?\n)+)/.exec(workflow);
+  assert.ok(match, "release.yml must bundle the macOS app and DMG");
   return match[1].trim().split(/\s+/);
 }
 
@@ -53,12 +53,11 @@ test("the macOS stable build uses Developer ID signing and notarizes", async () 
   const finalize = workflow.indexOf("scripts/finalize-macos-release.sh");
   const cleanup = workflow.indexOf("- name: Remove macOS signing credentials");
   const verify = workflow.indexOf("- name: Verify macOS release and record evidence");
-  const upload = workflow.indexOf("- name: Save verified release files");
+  const upload = workflow.indexOf("- name: Save verified release files", verify);
   assert.ok(finalize < cleanup && cleanup < verify && verify < upload);
-  assert.match(workflow.slice(cleanup, verify), /if: always\(\) && matrix\.platform == 'macos-latest'/);
+  assert.match(workflow.slice(cleanup, verify), /if: always\(\)/);
 
   const verification = workflow.slice(verify, workflow.indexOf("\n      - name:", verify));
-  assert.match(verification, /if: matrix\.platform == 'macos-latest'/);
   assert.doesNotMatch(verification, /APPLE_API_|MACOS_SIGNING_IDENTITY|MACOS_SIGNING_KEYCHAIN/);
   assert.match(verification, /scripts\/verify-macos-release\.sh.*\n\s+node scripts\/release-verification\.mjs macos/);
 });
