@@ -45,10 +45,11 @@ pub(super) async fn authenticate_editor(
     Ok(())
 }
 
-pub(super) async fn authenticate_bridge(
+pub(super) async fn authenticate_bridge<T>(
     stream: &mut (impl AsyncRead + AsyncWrite + Unpin),
     secret: &Secret,
-) -> io::Result<()> {
+    admit: impl FnOnce() -> io::Result<T>,
+) -> io::Result<T> {
     let mut protocol = [0; PROTOCOL.len()];
     stream.read_exact(&mut protocol).await?;
     if protocol != PROTOCOL {
@@ -67,7 +68,10 @@ pub(super) async fn authenticate_bridge(
     handshake_mac(secret, CLIENT_ROLE, &client_nonce, &server_nonce)
         .verify_slice(&client_proof)
         .map_err(|_| io::ErrorKind::PermissionDenied)?;
-    stream.write_u8(ACCEPTED).await
+    // Confirm the connection only after the verified bridge has a session slot.
+    let admission = admit()?;
+    stream.write_u8(ACCEPTED).await?;
+    Ok(admission)
 }
 
 fn handshake_mac(secret: &Secret, role: &[u8], client: &Nonce, server: &Nonce) -> HmacSha256 {
@@ -176,7 +180,8 @@ mod tests {
     #[tokio::test]
     async fn editor_rejects_an_invalid_bridge_proof() {
         let (mut editor, mut bridge) = tokio::io::duplex(256);
-        let check_bridge = async move { authenticate_bridge(&mut editor, &TEST_SECRET).await };
+        let check_bridge =
+            async move { authenticate_bridge(&mut editor, &TEST_SECRET, || Ok(())).await };
         let invalid_bridge = async move {
             bridge.write_all(PROTOCOL).await.unwrap();
             bridge.write_all(&[1; size_of::<Nonce>()]).await.unwrap();
@@ -204,7 +209,7 @@ mod tests {
         bridge.write_all(&[b'a'; PROTOCOL.len()]).await.unwrap();
         let error = tokio::time::timeout(
             CONNECTION_TIMEOUT,
-            authenticate_bridge(&mut editor, &TEST_SECRET),
+            authenticate_bridge(&mut editor, &TEST_SECRET, || Ok(())),
         )
         .await
         .unwrap()

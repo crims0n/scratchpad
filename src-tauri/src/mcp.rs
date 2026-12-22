@@ -15,6 +15,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use tauri::{Emitter, Manager};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Semaphore;
 use tokio::task::{JoinHandle, JoinSet};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -27,6 +28,8 @@ use auth::{Secret, SECRET_FILE_NAME};
 
 const MCP_PORT: u16 = 39_393;
 const CONNECTION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+const MAX_PENDING_HANDSHAKES: usize = 8;
+const MAX_AUTHENTICATED_SESSIONS: usize = 32;
 const INITIAL_ACCEPT_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(25);
 const MAX_ACCEPT_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(1);
 const MAX_REQUEST_BYTES: usize = 256 * 1024;
@@ -375,6 +378,7 @@ pub(crate) async fn start_mcp_server(
         state.snapshot.clone(),
         secret,
         cancellation.clone(),
+        ConnectionCapacity::new(MAX_PENDING_HANDSHAKES, MAX_AUTHENTICATED_SESSIONS),
     ));
     *running = Some(RunningServer {
         cancellation,
@@ -415,6 +419,20 @@ impl McpState {
     }
 }
 
+struct ConnectionCapacity {
+    handshakes: Arc<Semaphore>,
+    sessions: Arc<Semaphore>,
+}
+
+impl ConnectionCapacity {
+    fn new(handshakes: usize, sessions: usize) -> Self {
+        Self {
+            handshakes: Arc::new(Semaphore::new(handshakes)),
+            sessions: Arc::new(Semaphore::new(sessions)),
+        }
+    }
+}
+
 // The editor owns the live snapshot. Each headless invocation relays its stdio
 // stream over this authenticated loopback channel, without reading note files
 // or launching another editor. The secret never enters client configuration.
@@ -423,20 +441,27 @@ async fn serve_local_connections(
     snapshot: SharedSnapshot,
     secret: Secret,
     cancellation: CancellationToken,
+    capacity: ConnectionCapacity,
 ) {
-    let mut sessions = JoinSet::new();
+    let mut connections = JoinSet::new();
     let mut accept_retry_delay = INITIAL_ACCEPT_RETRY_DELAY;
     loop {
         tokio::select! {
             biased;
             _ = cancellation.cancelled() => break,
-            _ = sessions.join_next(), if !sessions.is_empty() => {},
-            connection = listener.accept(), if sessions.len() < 32 => {
-                let mut stream = match connection {
-                    Ok((stream, _)) => {
+            _ = connections.join_next(), if !connections.is_empty() => {},
+            connection = async {
+                // Wait for a permit so a finished handshake wakes the accept loop
+                // even when the connection stays open as an authenticated session.
+                let slot = capacity.handshakes.clone().acquire_owned().await
+                    .expect("the handshake semaphore is never closed");
+                listener.accept().await.map(|(stream, _)| (stream, slot))
+            } => {
+                let (mut stream, handshake_slot) = match connection {
+                    Ok((stream, slot)) => {
                         accept_retry_delay = INITIAL_ACCEPT_RETRY_DELAY;
                         let _ = stream.set_nodelay(true);
-                        stream
+                        (stream, slot)
                     }
                     Err(error) => {
                         eprintln!("Scratchpad MCP listener could not accept a connection: {error}");
@@ -456,26 +481,31 @@ async fn serve_local_connections(
                     }
                 };
                 let snapshot = snapshot.clone();
+                let sessions = capacity.sessions.clone();
                 let session_cancellation = cancellation.child_token();
-                sessions.spawn(async move {
+                connections.spawn(async move {
                     let authenticate = tokio::time::timeout(
                         CONNECTION_TIMEOUT,
-                        auth::authenticate_bridge(&mut stream, &secret),
+                        auth::authenticate_bridge(&mut stream, &secret, || {
+                            sessions.try_acquire_owned()
+                                .map_err(|_| std::io::ErrorKind::ConnectionRefused.into())
+                        }),
                     );
                     let authenticated = tokio::select! {
                         result = authenticate => result,
                         _ = session_cancellation.cancelled() => return,
                     };
-                    if !matches!(authenticated, Ok(Ok(()))) { return; }
+                    let Ok(Ok(_session_slot)) = authenticated else { return; };
+                    drop(handshake_slot);
                     serve_mcp_connection(stream, snapshot, session_cancellation).await;
                 });
             }
         }
     }
-    // Waiting for every session ensures disabling access closes all sockets
+    // Waiting for every connection ensures disabling access closes all sockets
     // before another enable can start accepting connections.
     cancellation.cancel();
-    while sessions.join_next().await.is_some() {}
+    while connections.join_next().await.is_some() {}
 }
 
 fn should_retry_accept(error: &std::io::Error) -> bool {
@@ -2178,6 +2208,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn authenticated_connections_reuse_handshake_capacity_and_release_session_slots() {
+        let capacity = ConnectionCapacity::new(1, 2);
+        let sessions = capacity.sessions.clone();
+        let (address, _, cancellation, task) = start_test_server_with_capacity(capacity).await;
+        let (first, second) = tokio::join!(
+            connect_to_editor(address, &TEST_SECRET),
+            connect_to_editor(address, &TEST_SECRET)
+        );
+        let mut first = BufReader::new(first.unwrap());
+        let second = second.unwrap();
+        assert_eq!(sessions.available_permits(), 0);
+
+        let refused = connect_to_editor(address, &TEST_SECRET).await.unwrap_err();
+        assert!(refused.starts_with("Cannot connect to Scratchpad"));
+        send_json(
+            &mut first,
+            serde_json::json!({"jsonrpc":"2.0", "id":1, "method":"ping"}),
+        )
+        .await;
+        assert_eq!(
+            receive_json(&mut first).await["result"],
+            serde_json::json!({})
+        );
+
+        drop(second);
+        let released = tokio::time::timeout(CONNECTION_TIMEOUT, sessions.acquire())
+            .await
+            .unwrap()
+            .unwrap();
+        drop(released);
+        let _replacement = connect_to_editor(address, &TEST_SECRET).await.unwrap();
+        assert_eq!(sessions.available_permits(), 0);
+
+        cancellation.cancel();
+        task.await.unwrap();
+        assert_eq!(sessions.available_permits(), 2);
+    }
+
+    #[tokio::test]
     async fn request_limit_applies_per_line_and_discards_incomplete_input() {
         let (address, _, cancellation, server) = start_test_server().await;
         let stream = connect_to_editor(address, &TEST_SECRET).await.unwrap();
@@ -2584,6 +2653,21 @@ mod tests {
         CancellationToken,
         JoinHandle<()>,
     ) {
+        start_test_server_with_capacity(ConnectionCapacity::new(
+            MAX_PENDING_HANDSHAKES,
+            MAX_AUTHENTICATED_SESSIONS,
+        ))
+        .await
+    }
+
+    async fn start_test_server_with_capacity(
+        capacity: ConnectionCapacity,
+    ) -> (
+        std::net::SocketAddr,
+        SharedSnapshot,
+        CancellationToken,
+        JoinHandle<()>,
+    ) {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let address = listener.local_addr().unwrap();
         let snapshot = shared_snapshot(snapshot());
@@ -2593,6 +2677,7 @@ mod tests {
             snapshot.clone(),
             TEST_SECRET,
             cancellation.clone(),
+            capacity,
         ));
         (address, snapshot, cancellation, task)
     }
