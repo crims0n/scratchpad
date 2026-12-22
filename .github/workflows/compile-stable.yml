@@ -1,0 +1,64 @@
+name: Compile stable executables
+
+on:
+  workflow_call:
+    outputs:
+      macos-universal:
+        value: ${{ jobs.macos-universal.outputs.executable_artifact_id }}
+      linux-x64:
+        value: ${{ jobs.linux-x64.outputs.executable_artifact_id }}
+      linux-arm64:
+        value: ${{ jobs.linux-arm64.outputs.executable_artifact_id }}
+      windows-x64:
+        value: ${{ jobs.windows-x64.outputs.executable_artifact_id }}
+      windows-arm64:
+        value: ${{ jobs.windows-arm64.outputs.executable_artifact_id }}
+
+permissions:
+  contents: read
+
+jobs:
+  macos-universal:
+    uses: ./.github/workflows/compile-executable.yml
+    with:
+      stable: true
+      runner: macos-latest
+      target: universal-apple-darwin
+      architecture: universal
+      binary: scratchpad
+
+  linux-x64:
+    uses: ./.github/workflows/compile-executable.yml
+    with:
+      stable: true
+      runner: ubuntu-22.04
+      target: x86_64-unknown-linux-gnu
+      architecture: x64
+      binary: scratchpad
+
+  linux-arm64:
+    uses: ./.github/workflows/compile-executable.yml
+    with:
+      stable: true
+      runner: ubuntu-22.04-arm
+      target: aarch64-unknown-linux-gnu
+      architecture: arm64
+      binary: scratchpad
+
+  windows-x64:
+    uses: ./.github/workflows/compile-executable.yml
+    with:
+      stable: true
+      runner: windows-latest
+      target: x86_64-pc-windows-msvc
+      architecture: x64
+      binary: scratchpad.exe
+
+  windows-arm64:
+    uses: ./.github/workflows/compile-executable.yml
+    with:
+      stable: true
+      runner: windows-11-arm
+      target: aarch64-pc-windows-msvc
+      architecture: arm64
+      binary: scratchpad.exe

@@ -17,8 +17,8 @@ function workflowJob(workflow, id) {
 
 test("ARM64 packaging uses a credential-free executable from the same workflow run", async () => {
   const [compile, signing, feasibility, restore] = await Promise.all([
-    "workflows/arm64-compile.yml", "workflows/arm64-signing.yml", "workflows/arm64-feasibility.yml",
-    "actions/restore-arm64-executable/action.yml"
+    "workflows/compile-executable.yml", "workflows/arm64-signing.yml", "workflows/arm64-feasibility.yml",
+    "actions/restore-executable/action.yml"
   ].map(file => readFile(new URL(`../.github/${file}`, import.meta.url), "utf8")));
   assert.doesNotMatch(compile, /environment:|secrets[.:]|id-token:/);
   assert.match(compile, /tauri -- build --target "\$TARGET" --no-bundle -- --locked/);
@@ -26,19 +26,19 @@ test("ARM64 packaging uses a credential-free executable from the same workflow r
   assert.match(restore, /artifact-ids: \$\{\{ inputs\.artifact-id \}\}/);
   assert.match(restore, /digest-mismatch: error/);
   assert.doesNotMatch(restore, /run-id:|github-token:/);
-  assert.match(restore, /assertArm64Binary\(await readApplicationHeader/);
+  assert.match(restore, /assertApplicationBinary\(await readApplicationHeader/);
 
   for (const platform of ["linux", "windows"]) {
     const job = workflowJob(signing, `signed-${platform}`);
     const producer = workflowJob(signing, `compile-${platform}`);
-    assert.match(producer, /uses: \.\/\.github\/workflows\/arm64-compile\.yml/);
+    assert.match(producer, /uses: \.\/\.github\/workflows\/compile-executable\.yml/);
     assert.match(job, /if: github\.event_name == 'workflow_dispatch' && github\.ref == 'refs\/heads\/main'/);
     assert.match(job, /environment: release-signing/);
     assert.match(job, new RegExp(`needs\\.compile-${platform}\\.outputs\\.executable_artifact_id`));
     assert.match(job, /tauri -- bundle --target/);
     assert.doesNotMatch(job, /tauri -- build|cargo (build|rustc)/);
     assert.equal(job.includes("id-token: write"), platform === "windows");
-    assert.match(workflowJob(feasibility, `compile-${platform}`), /uses: \.\/\.github\/workflows\/arm64-compile\.yml/);
+    assert.match(workflowJob(feasibility, `compile-${platform}`), /uses: \.\/\.github\/workflows\/compile-executable\.yml/);
   }
 
   const linux = workflowJob(signing, "signed-linux");

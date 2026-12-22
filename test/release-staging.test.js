@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { stageReleaseAssets } from "../scripts/stage-release-assets.mjs";
+import { releaseBundlePaths, stageReleaseAssets } from "../scripts/stage-release-assets.mjs";
 import { platformAssetNames } from "../scripts/release-verification.mjs";
 
 async function staging(t, platform, architecture = platform === "macos" ? "universal" : "x64") {
@@ -31,13 +31,16 @@ test("staging preserves Windows and Linux package names and exact bytes", async 
   }
 });
 
-test("the pinned Tauri action's unversioned macOS archive is normalized from its reported app path", async t => {
+test("the unversioned macOS archive is normalized from the Tauri bundle directories", async t => {
   const input = await staging(t, "macos");
-  const app = join(input.outputDir, "..", "Scratchpad.app");
-  await mkdir(app);
+  const bundleDir = join(input.outputDir, "..", "bundle");
+  const app = join(bundleDir, "macos", "Scratchpad.app");
+  await mkdir(app, { recursive: true });
+  await mkdir(join(bundleDir, "dmg"));
+  const dmg = input.artifactPaths[0];
+  await writeFile(join(bundleDir, "dmg", basename(dmg)), await readFile(dmg));
   await writeFile(`${app}.tar.gz`, "notarized and stapled app archive");
-  const files = await stageReleaseAssets({ ...input,
-    artifactPaths: [input.artifactPaths[0], app, `${app}.tar.gz`] });
+  const files = await stageReleaseAssets({ ...input, artifactPaths: await releaseBundlePaths(bundleDir, "macos") });
   assert.deepEqual(files.map(file => basename(file)), platformAssetNames("1.0.0", "macos"));
   assert.equal(await readFile(files[1], "utf8"), "notarized and stapled app archive");
 });

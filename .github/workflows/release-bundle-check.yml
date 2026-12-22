@@ -1,0 +1,109 @@
+name: Stable Release bundle check
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - .github/workflows/release-bundle-check.yml
+      - .github/workflows/compile-stable.yml
+      - .github/workflows/compile-executable.yml
+      - .github/actions/prepare-stable-bundle/action.yml
+      - .github/actions/restore-executable/action.yml
+      - scripts/stage-release-assets.mjs
+      - src-tauri/tauri.release.conf.json
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stable-bundle-check-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  compile:
+    uses: ./.github/workflows/compile-stable.yml
+
+  bundle:
+    name: Check unsigned stable bundles (${{ matrix.platform }}-${{ matrix.architecture }})
+    needs: compile
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest
+            platform: macos
+            architecture: universal
+            target: universal-apple-darwin
+            bundles: app,dmg
+          - runner: ubuntu-22.04
+            platform: linux
+            architecture: x64
+            target: x86_64-unknown-linux-gnu
+          - runner: ubuntu-22.04-arm
+            platform: linux
+            architecture: arm64
+            target: aarch64-unknown-linux-gnu
+          - runner: windows-latest
+            platform: windows
+            architecture: x64
+            target: x86_64-pc-windows-msvc
+            bundles: nsis,msi
+          - runner: windows-11-arm
+            platform: windows
+            architecture: arm64
+            target: aarch64-pc-windows-msvc
+            bundles: nsis,msi
+    env:
+      RELEASE_PLATFORM: ${{ matrix.platform }}
+      RELEASE_ARCHITECTURE: ${{ matrix.architecture }}
+      TAURI_BUNDLE_DIR: src-tauri/target/${{ matrix.target }}/release/bundle
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Prepare stable bundling
+        uses: ./.github/actions/prepare-stable-bundle
+        with:
+          artifact-id: ${{ needs.compile.outputs[format('{0}-{1}', matrix.platform, matrix.architecture)] }}
+          platform: ${{ matrix.platform }}
+          architecture: ${{ matrix.architecture }}
+          target: ${{ matrix.target }}
+
+      - name: Bundle unsigned macOS or Windows installers
+        if: matrix.platform != 'linux'
+        env:
+          TAURI_BUNDLER_DMG_IGNORE_CI: 'true'
+        run: >-
+          npm run tauri -- bundle --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
+          --no-sign --config src-tauri/tauri.release.conf.json
+
+      - name: Bundle the unsigned DEB and AppImage
+        if: matrix.platform == 'linux'
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+        run: |
+          npm run tauri -- bundle --target ${{ matrix.target }} --bundles deb --no-sign --config src-tauri/tauri.release.conf.json
+          npm run tauri -- bundle --target ${{ matrix.target }} --bundles appimage --no-sign --config src-tauri/tauri.release.conf.json
+
+      - name: Archive the macOS app
+        if: matrix.platform == 'macos'
+        run: tar -czf "$TAURI_BUNDLE_DIR/macos/Scratchpad.app.tar.gz" -C "$TAURI_BUNDLE_DIR/macos" Scratchpad.app
+
+      - name: Check canonical release filenames and staging
+        shell: bash
+        env:
+          RELEASE_ASSETS_DIR: ${{ runner.temp }}/unsigned-release-assets
+        run: |
+          RELEASE_VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          export RELEASE_VERSION
+          node scripts/stage-release-assets.mjs
+
+      - name: Inspect native Linux package payloads
+        if: matrix.platform == 'linux'
+        run: |
+          bash scripts/inspect-linux-packages.sh "$RELEASE_ARCHITECTURE" "$RUNNER_TEMP/unsigned-release-assets" \
+            "src-tauri/target/${{ matrix.target }}/release/scratchpad" scratchpad "$RUNNER_TEMP/release-inspection"
