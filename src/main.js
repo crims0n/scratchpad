@@ -3777,6 +3777,8 @@ async function recoverLocalCollection(replace = false) {
           throw new Error("Collection changed or is closing; data remains protected");
         }
       }) : localCollection.load();
+      // Requests observed before recovery must not write into the reloaded collection.
+      mcpCollectionId = window.crypto.randomUUID();
       loadLocalCollection(saved);
       if (!localCollection.blocked()) {
         notes = normalizeNoteFolderAssignments(notes, folders);
