@@ -167,3 +167,29 @@ test("a pending refresh waits for the click after a stationary pointer release",
   await app.settle();
   assert.ok(item("b").classList.contains("active"));
 });
+
+test("dropping on a note in another folder saves its destination and order", async () => {
+  const { app, window, document, pointer, item } = await bootSidebar(7);
+  document.elementFromPoint = () => item("c");
+  pointer("pointerdown", item("a"), 0, 0);
+  pointer("pointermove", window, 0, 30);
+  assert.ok(item("c").classList.contains("drag-over-bottom"));
+  pointer("pointerup", window, 0, 30);
+
+  assert.deepEqual(app.read("scratchpad_notes").map(({ id }) => id), ["b", "c", "a"]);
+  assert.equal(app.read("scratchpad_notes").at(-1).folderId, "work");
+  assert.deepEqual([...item("c").parentElement.children].map(({ dataset }) => dataset.id), ["c", "a"]);
+});
+
+test("dropping a folder updates its order in either direction", async () => {
+  const { app, window, document, pointer, folderHeader } = await bootSidebar(8);
+  for (const [target, order] of [["work", ["personal", "work"]], ["work", ["work", "personal"]]]) {
+    document.elementFromPoint = () => folderHeader(target);
+    pointer("pointerdown", folderHeader("personal"), 0, 0);
+    pointer("pointermove", window, 0, 30);
+    assert.ok(folderHeader(target).classList.contains("drag-over-folder"));
+    pointer("pointerup", window, 0, 30);
+    assert.deepEqual(app.read("scratchpad_folders").map(({ id }) => id), order);
+    assert.deepEqual([...document.querySelectorAll(".note-folder-header")].map(({ dataset }) => dataset.sectionId), order);
+  }
+});
