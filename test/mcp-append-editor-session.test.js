@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import assert from "node:assert/strict";
 import test from "node:test";
-import { bootApp, getAppElement } from "./helpers/app-harness.js";
+import { getEditorFoldAtLine } from "../src/editor-folding.js";
+import { bootApp, getAppElement, waitForAppCondition } from "./helpers/app-harness.js";
 
 test("MCP appends preserve each pane's folds, cursor, and mapped undo/redo history", async () => {
   const source = "# First\nbody\n# Next\nlast";
@@ -15,7 +16,8 @@ test("MCP appends preserve each pane's folds, cursor, and mapped undo/redo histo
   for (const [id, editor] of [["primary", getAppElement("editor")], ["secondary", getAppElement("secondary-editor")]]) {
     const edited = source.replace("body", `${id} edited body`);
     editor.applyEdit({ value: edited, selectionStart: edited.length, selectionEnd: edited.length });
-    editor.toggleFold(1);
+    await waitForAppCondition(() => getEditorFoldAtLine(editor.view.state, 1));
+    assert.equal(editor.toggleFold(1), true);
     const folds = editor.foldedRanges;
     let inputs = 0;
     editor.addEventListener("input", () => inputs += 1);

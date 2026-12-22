@@ -73,8 +73,8 @@ test("TXT/CSV offer no folds, even with structural-looking source", () => {
 
 test("large-note transactions never invoke fold parsers, even with no folds active", t => {
   for (const [format, parser] of [["MD", markdownParser], ["JSON", jsonParser], ["XML", xmlParser], ["YAML", yamlParser]]) {
-    const parse = t.mock.method(parser, "parse", () => { throw new Error("large-note parsing on the edit path"); });
-    for (const doc of ["x".repeat(3_000_000), "x\n".repeat(MAX_FOLD_LINES)]) {
+    const parse = t.mock.method(parser, "startParse", () => { throw new Error("fold parsing on the edit path"); });
+    for (const doc of ["x\n".repeat(5_000), "x\n".repeat(12_000), "x".repeat(3_000_000), "x\n".repeat(MAX_FOLD_LINES)]) {
       let state = EditorState.create({ doc, extensions: editorFolding() });
       state = state.update({ effects: foldingFormatEffect.of(format) }).state;
       for (let i = 0; i < 5; i++) state = state.update({ changes: { from: 1, insert: "x" } }).state;
@@ -83,6 +83,18 @@ test("large-note transactions never invoke fold parsers, even with no folds acti
     assert.equal(parse.mock.callCount(), 0);
     parse.mock.restore();
   }
+});
+
+test("large structured notes keep their folds above the old character and line limits", () => {
+  const json = JSON.stringify(Array.from({ length: 2_300 }, () => ({ name: "example", enabled: true })), null, 2);
+  const yaml = Array.from({ length: 3_000 }, (_, index) => `item${index}:\n  name: example\n  enabled: true\n  count: 1`).join("\n");
+  const manyLines = "[\n" + "1,\n".repeat(12_000) + "2\n]";
+  assert.ok(json.length > 100_000);
+  assert.ok(yaml.length > 100_000);
+  assert.ok(manyLines.length < 100_000 && manyLines.split("\n").length > 10_000);
+  assert.equal(getFormatFoldRanges(json, "JSON").length, 2_301);
+  assert.equal(getFormatFoldRanges(yaml, "YAML").length, 3_000);
+  assert.equal(getFormatFoldRanges(manyLines, "JSON").length, 1);
 });
 
 test("moderate pretty-printed JSON and nested YAML retain useful folds beyond 2,000 lines", () => {

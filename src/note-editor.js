@@ -111,7 +111,7 @@ export function createNoteEditor(element, { label, placeholder = "" } = {}) {
       }),
       // Register folding's keymap after Scratchpad's DOM handlers too: the
       // first keymap installs CodeMirror's shared keyboard event handler.
-      editorFolding(),
+      editorFolding(foldFormat),
       keymap.of([
         { key: "Enter", run: insertNewline, shift: insertNewline },
         ...historyKeymap,
@@ -158,11 +158,9 @@ export function createNoteEditor(element, { label, placeholder = "" } = {}) {
         gutterSettings = "";
         view.setState(EditorState.create({ doc: String(value ?? ""), extensions: extensions() }));
         const saved = foldSessions.get(foldSessionKey);
-        const effects = [foldingFormatEffect.of(format)];
-        if (!comparing && saved?.source === this.value && saved.format === format) {
-          effects.push(...saved.ranges.map(range => foldEffect.of(range)));
+        if (!comparing && saved?.format === format && canFoldDocument(view.state.doc, format) && saved.source === this.value) {
+          view.dispatch({ effects: saved.ranges.map(range => foldEffect.of(range)) });
         } else if (!comparing) foldSessions.delete(foldSessionKey);
-        view.dispatch({ effects });
       } finally { silent = false; }
     },
     // MCP supplies the final content. Map a suffix through the current editing
@@ -267,7 +265,7 @@ export function createNoteEditor(element, { label, placeholder = "" } = {}) {
         effects.push(...ranges.map(range => unfoldEffect.of(range)));
       } else if (!options.compare && comparing && foldSessionKey !== null) {
         const saved = foldSessions.get(foldSessionKey);
-        if (saved?.source === this.value && saved.format === foldFormat) {
+        if (saved?.format === foldFormat && canFoldDocument(view.state.doc, format) && saved.source === this.value) {
           effects.push(...saved.ranges.map(range => foldEffect.of(range)));
         } else foldSessions.delete(foldSessionKey);
       }
