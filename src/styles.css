@@ -2386,6 +2386,109 @@ button.view-setting-value:hover {
   overscroll-behavior: contain;
 }
 
+.quick-switcher {
+  max-width: 540px;
+  color: var(--text-primary);
+}
+
+.quick-switcher-query {
+  padding: 12px 16px;
+}
+
+#quick-switcher-input {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font: inherit;
+}
+
+#quick-switcher-input::placeholder {
+  color: var(--text-secondary);
+}
+
+.quick-switcher :is(input, button):focus-visible {
+  outline: 2px solid var(--text-primary);
+  outline-offset: 2px;
+}
+
+#quick-switcher-results {
+  min-height: 0;
+  max-height: 20rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+  padding: 0 12px;
+  margin: 0;
+}
+
+#quick-switcher-results li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid transparent;
+  border-inline-start-width: 3px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: none;
+}
+
+#quick-switcher-results li:hover {
+  background: var(--bg-note-hover);
+}
+
+#quick-switcher-results li[aria-selected="true"] {
+  border-color: var(--border-note-active);
+  border-inline-start-color: currentColor;
+  background: var(--bg-note-active);
+  color: var(--text-on-active);
+}
+
+.quick-switcher-title,
+.quick-switcher-folder {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.quick-switcher-title {
+  flex: 1;
+}
+
+.quick-switcher-folder,
+.quick-switcher-pinned {
+  color: var(--text-secondary);
+  font-size: 0.75rem;
+}
+
+.quick-switcher-folder {
+  max-width: 34%;
+  border: 1px solid currentColor;
+  border-radius: 10px;
+  padding: 1px 6px;
+}
+
+.quick-switcher [aria-selected="true"] :is(.quick-switcher-folder, .quick-switcher-pinned, .note-format-badge) {
+  color: var(--text-secondary-on-active);
+}
+
+#quick-switcher-status,
+#quick-switcher-keys {
+  margin: 0;
+  padding: 8px 16px;
+  color: var(--text-secondary);
+  font-size: 0.8rem;
+}
+
+#quick-switcher-keys {
+  border-top: 1px solid var(--border-color);
+}
+
 .help-pane {
   display: none;
   flex-direction: column;

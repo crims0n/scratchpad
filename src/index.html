@@ -144,6 +144,10 @@
               <div class="dropdown-divider"></div>
               <div class="dropdown-section" id="note-menu-section">
                 <div class="dropdown-section-title">Note</div>
+                <button class="dropdown-item dropdown-item-with-value" id="quick-switcher-menu-btn" type="button" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K">
+                  <span>Quick Switcher…</span>
+                  <span class="dropdown-item-value shortcut-hint" aria-hidden="true">Cmd+K</span>
+                </button>
                 <button class="dropdown-item" id="copy-markdown">Copy Markdown</button>
                 <button class="dropdown-item" id="copy-html">Copy rendered HTML</button>
                 <button class="dropdown-item" id="import-btn">Import text file</button>
@@ -372,6 +376,21 @@
         </div>
       </footer>
     </main>
+  </div>
+
+  <div id="quick-switcher-backdrop" class="help-modal-backdrop start-hidden" aria-hidden="true">
+    <div class="help-modal quick-switcher" role="dialog" aria-modal="true" aria-labelledby="quick-switcher-heading">
+      <div class="help-modal-header">
+        <h3 id="quick-switcher-heading">Quick Switcher</h3>
+        <button class="close-help-btn" id="close-quick-switcher-btn" type="button" aria-label="Close Quick Switcher" title="Close (Escape)">×</button>
+      </div>
+      <div class="quick-switcher-query">
+        <input id="quick-switcher-input" type="text" role="combobox" aria-label="Search scratchpads" aria-describedby="quick-switcher-keys" aria-autocomplete="list" aria-controls="quick-switcher-results" aria-expanded="false" placeholder="Search by title, folder, or format" autocomplete="off" spellcheck="false" />
+      </div>
+      <ul id="quick-switcher-results" role="listbox" aria-label="Matching scratchpads"></ul>
+      <p id="quick-switcher-status" role="status"></p>
+      <p id="quick-switcher-keys"><kbd>↑</kbd> <kbd>↓</kbd> Select <kbd>Enter</kbd> Open <kbd>Cmd+Enter</kbd> Open side-by-side</p>
+    </div>
   </div>
 
   <div id="trash-context-menu" class="custom-context-menu start-hidden" role="menu" aria-label="Trash actions">
@@ -715,6 +734,11 @@
               <span class="shortcut-desc">New Scratchpad</span>
               <div class="shortcut-keys"><kbd>Cmd</kbd><span class="key-plus">+</span><kbd>N</kbd></div>
             </div>
+            <div class="shortcut-row">
+              <span class="shortcut-desc">Open Quick Switcher</span>
+              <div class="shortcut-keys"><kbd>Cmd</kbd><span class="key-plus">+</span><kbd>K</kbd></div>
+            </div>
+            <p class="shortcuts-note">Search by title, folder, or format. Use <kbd>↑</kbd> and <kbd>↓</kbd> to select, <kbd>Enter</kbd> to open in the active pane, or <kbd>Cmd</kbd>+<kbd>Enter</kbd> to open side-by-side. Press <kbd>Esc</kbd> to return to where you were.</p>
             <div class="shortcut-row">
               <span class="shortcut-desc">Toggle Sidebar</span>
               <div class="shortcut-keys"><kbd>Cmd</kbd><span class="key-plus">+</span><kbd>B</kbd></div>
