@@ -483,7 +483,7 @@ const mcpWriter = createMcpWriter({
       populateSecondaryNoteSelect();
       if (isFindResultsOpen && isFindAllNotesMode) renderFindResults();
       if (isFindBarOpen) runFind({ preserveActive: true, selectActive: false });
-      requestSidebarRefresh(note.id);
+      requestSidebarRefresh(operation === "move_note" ? undefined : note.id);
     } catch (error) {
       console.error("Could not render MCP note change", error);
     }

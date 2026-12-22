@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { bootApp, getAppElement, waitForAppCondition } from "./helpers/app-harness.js";
+import { bootApp, getAppElement, settle, waitForAppCondition } from "./helpers/app-harness.js";
 
 const notes = [
   { id: "a", title: "Alpha", content: "First note", updatedAt: 3, isTitleLocked: true },
@@ -81,4 +81,45 @@ test("autosave refreshes search membership and folder counts when a note stops m
   editor.dispatchEvent(new window.Event("input", { bubbles: true }));
   await waitForAppCondition(() => row("b")?.getAttribute("aria-current") === "true");
   assert.equal(document.querySelector(".note-folder-count").textContent, "1");
+});
+
+test("MCP rename updates a row in place while MCP move rebuilds sections and folder counts", async () => {
+  const app = await bootApp({
+    instance: 4, storage,
+    handlers: { start_mcp_server: () => ({ command: "/scratchpad", args: ["--mcp-stdio"] }) }
+  });
+  const snapshot = () => app.invocations.findLast(({ command }) => command === "update_mcp_snapshot").args;
+  const send = async (operation, requestId, expectedRevision, extra) => {
+    await app.emit("mcp-write-request", {
+      ticket: requestId, operation,
+      arguments: { collectionId: snapshot().collectionId, requestId, noteId: "a", expectedRevision, ...extra }
+    });
+    return app.invocations.findLast(({ command, args }) => command === "complete_mcp_write" && args.ticket === requestId).args.result;
+  };
+  assert.equal(row("a").querySelector(".note-item-delete").title, "Delete scratchpad");
+  const originalRow = row("a");
+
+  app.click("agent-access-toggle-btn");
+  await settle();
+  app.click("mcp-permission-rename_note");
+  await settle();
+  app.click("mcp-permission-move_note");
+  await settle();
+
+  const renamed = await send("rename_note", "rename", snapshot().noteRevisions.a, { title: "Alpha renamed" });
+  assert.equal(renamed.ok, true, renamed.error);
+  assert.equal(row("a"), originalRow);
+  assert.equal(row("a").querySelector(".note-item-title").textContent, "Alpha renamed");
+
+  const movedIn = await send("move_note", "move-in", renamed.revision, { folderId: "work" });
+  assert.equal(movedIn.ok, true, movedIn.error);
+  assert.equal(row("a").closest(".note-folder-section")?.dataset.sectionId, "work");
+  assert.equal(document.querySelector('.note-folder-section[data-section-id="work"] .note-folder-count').textContent, "2");
+  assert.equal(document.querySelector(".top-level-notes-divider"), null);
+
+  const movedOut = await send("move_note", "move-out", movedIn.revision, { folderId: null });
+  assert.equal(movedOut.ok, true, movedOut.error);
+  assert.equal(row("a").closest(".note-folder-section"), null);
+  assert.equal(document.querySelector('.note-folder-section[data-section-id="work"] .note-folder-count').textContent, "1");
+  assert.notEqual(document.querySelector(".top-level-notes-divider"), null);
 });

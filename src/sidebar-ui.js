@@ -85,7 +85,7 @@ export function createSidebarUi({
               <path stroke-linecap="round" stroke-linejoin="round" d="M12 17v5M5 17h14M15 3.5l5.5 5.5-3 1.5-4 4-1.5 3-5-5 3-1.5 4-4L15 3.5z" />
             </svg>
           </button>
-          <button type="button" class="note-item-delete">
+          <button type="button" class="note-item-delete" title="Delete scratchpad">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14">
               <path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
             </svg>
@@ -100,6 +100,7 @@ export function createSidebarUi({
     `;
     const row = {
       item,
+      sectionId: noteSectionId(note, state.folders),
       title: item.querySelector(".note-item-title"),
       pin: item.querySelector(".note-item-pin"),
       remove: item.querySelector(".note-item-delete"),
@@ -427,9 +428,10 @@ export function createSidebarUi({
     for (const id of dirtyNoteIds) {
       const note = state.notes.find((candidate) => candidate.id === id);
       const row = rows.get(id);
-      // A search match entering or leaving can change section counts, headers,
-      // and dividers. Ordinary metadata edits only need the existing row.
-      if (Boolean(note && matches(note, renderedQuery)) !== Boolean(row)) {
+      // A search match entering/leaving or a note moving between sections can
+      // change counts, headers, and dividers. Ordinary edits only patch the row.
+      if (Boolean(note && matches(note, renderedQuery)) !== Boolean(row) ||
+        (row && row.sectionId !== noteSectionId(note, state.folders))) {
         render(searchInput.value);
         return;
       }
