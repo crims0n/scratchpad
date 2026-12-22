@@ -5,6 +5,8 @@ on:
   pull_request:
     paths:
       - .github/workflows/arm64-signing.yml
+      - .github/workflows/arm64-compile.yml
+      - .github/actions/restore-arm64-executable/action.yml
       - scripts/**
       - src-tauri/tauri.windows-signing.conf.json
       - site/release-signing-key.asc
@@ -78,41 +80,34 @@ jobs:
           if ($evidence.assets.Count -ne 2 -or $evidence.payloads.Count -lt 3 -or $evidence.tools.signToolArchitecture -ne 'x64') { throw 'Incomplete signature evidence' }
           if ($evidence.payloads | Where-Object { -not $_.certificateThumbprint -or -not $_.timestampCertificateThumbprint }) { throw 'Missing payload certificate/timestamp evidence' }
 
-  signed:
-    name: Signed ARM64 development packages (${{ matrix.os }})
+  compile-linux:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
-    needs: windows-prerequisites
+    uses: ./.github/workflows/arm64-compile.yml
+    with:
+      runner: ubuntu-22.04-arm
+      target: aarch64-unknown-linux-gnu
+      binary: scratchpad-dev
+
+  compile-windows:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/arm64-compile.yml
+    with:
+      runner: windows-11-arm
+      target: aarch64-pc-windows-msvc
+      binary: scratchpad-dev.exe
+
+  signed-linux:
+    name: Signed ARM64 development packages (linux)
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: [windows-prerequisites, compile-linux]
+    runs-on: ubuntu-22.04-arm
     environment: release-signing
-    permissions:
-      contents: read
-      id-token: write
     timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: linux
-            runner: ubuntu-22.04-arm
-            target: aarch64-unknown-linux-gnu
-            bundles: appimage,deb
-            signing_args: ''
-          - os: windows
-            runner: windows-11-arm
-            target: aarch64-pc-windows-msvc
-            bundles: nsis,msi
-            signing_args: --config src-tauri/tauri.windows-signing.conf.json
-    runs-on: ${{ matrix.runner }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-
-      - name: Install Linux dependencies
-        if: matrix.os == 'linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf xdg-utils squashfs-tools
 
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -124,60 +119,45 @@ jobs:
         uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c
         with:
           toolchain: 1.98.0
-          targets: ${{ matrix.target }}
 
-      - name: Cache Rust build artifacts
-        uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          workspaces: ./src-tauri -> target
-
-      - name: Confirm native ARM64 toolchain
-        shell: bash
-        run: |
-          node scripts/check-native-toolchain.mjs arm64 ${{ matrix.target }}
-          node -e "const config = require('./src-tauri/tauri.conf.json'); if (config.identifier !== 'io.github.crims0n.scratchpad.dev' || config.mainBinaryName !== 'scratchpad-dev') throw new Error('Expected isolated development identity')"
-
-      - name: Install frontend dependencies
+      - name: Install the Tauri CLI
         run: npm ci --ignore-scripts
 
-      - name: Cross-check application versions
-        run: npm run check:versions
+      - name: Install Linux packaging dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf xdg-utils squashfs-tools
+
+      - name: Restore the compiled executable
+        uses: ./.github/actions/restore-arm64-executable
+        with:
+          artifact-id: ${{ needs.compile-linux.outputs.executable_artifact_id }}
+          platform: linux
+          target: aarch64-unknown-linux-gnu
+          binary: scratchpad-dev
+
+      - name: Bundle the DEB
+        run: npm run tauri -- bundle --target aarch64-unknown-linux-gnu --bundles deb
 
       - name: Import Linux signing key
         id: signing_key
-        if: matrix.os == 'linux'
         env:
           GNUPGHOME: ${{ runner.temp }}/arm64-signing-gnupg
           RELEASE_SIGNING_GPG_PRIVATE_KEY: ${{ secrets.RELEASE_SIGNING_GPG_PRIVATE_KEY }}
           RELEASE_SIGNING_GPG_PASSPHRASE: ${{ secrets.RELEASE_SIGNING_GPG_PASSPHRASE }}
         run: scripts/import-release-signing-key.sh site/release-signing-key.asc
 
-      - name: Ensure Windows signing runtime
-        if: matrix.os == 'windows'
-        run: ./scripts/ensure-windows-signing-runtime.ps1
-
-      - name: Set up Windows signing
-        if: matrix.os == 'windows'
-        env:
-          ARTIFACT_SIGNING_ENDPOINT: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
-          ARTIFACT_SIGNING_ACCOUNT: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
-          ARTIFACT_SIGNING_PROFILE: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
-          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
-          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
-        run: ./scripts/setup-windows-signing.ps1 -Description 'Scratchpad Development'
-
-      - name: Build signed development packages
+      - name: Bundle and sign the AppImage
         env:
           GNUPGHOME: ${{ runner.temp }}/arm64-signing-gnupg
           APPIMAGE_EXTRACT_AND_RUN: '1'
-          SIGN: ${{ matrix.os == 'linux' && '1' || '' }}
+          SIGN: '1'
           SIGN_KEY: ${{ steps.signing_key.outputs.fingerprint }}
-          APPIMAGETOOL_SIGN_PASSPHRASE: ${{ matrix.os == 'linux' && secrets.RELEASE_SIGNING_GPG_PASSPHRASE || '' }}
-          APPIMAGETOOL_FORCE_SIGN: ${{ matrix.os == 'linux' && '1' || '' }}
-        run: npm run tauri -- build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} ${{ matrix.signing_args }} -- --locked
+          APPIMAGETOOL_SIGN_PASSPHRASE: ${{ secrets.RELEASE_SIGNING_GPG_PASSPHRASE }}
+          APPIMAGETOOL_FORCE_SIGN: '1'
+        run: npm run tauri -- bundle --target aarch64-unknown-linux-gnu --bundles appimage
 
       - name: Sign and verify Linux checksums
-        if: matrix.os == 'linux'
         env:
           GNUPGHOME: ${{ runner.temp }}/arm64-signing-gnupg
           SIGNING_KEY_FINGERPRINT: ${{ steps.signing_key.outputs.fingerprint }}
@@ -189,7 +169,7 @@ jobs:
           scripts/sign-linux-release.sh site/release-signing-key.asc --assets-dir "$RUNNER_TEMP/arm64-signing-input" --architecture arm64
 
       - name: Remove Linux signing key
-        if: always() && matrix.os == 'linux'
+        if: always()
         env:
           GNUPGHOME: ${{ runner.temp }}/arm64-signing-gnupg
         run: |
@@ -198,7 +178,6 @@ jobs:
           rm -rf "$GNUPGHOME"
 
       - name: Inspect Linux package payloads
-        if: matrix.os == 'linux'
         shell: bash
         run: |
           set -euo pipefail
@@ -216,8 +195,71 @@ jobs:
             --appimage "$inspection/appimage/squashfs-root/usr/bin/scratchpad-dev" \
             --output-dir "$RUNNER_TEMP/arm64-signing-validation"
 
+      - name: Save signed development packages and verification evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-arm64-validation-linux
+          path: ${{ runner.temp }}/arm64-signing-validation
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  signed-windows:
+    name: Signed ARM64 development packages (windows)
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: [windows-prerequisites, compile-windows]
+    runs-on: windows-11-arm
+    environment: release-signing
+    permissions:
+      contents: read
+      id-token: write
+    timeout-minutes: 60
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c
+        with:
+          toolchain: 1.98.0
+
+      - name: Install the Tauri CLI
+        run: npm ci --ignore-scripts
+
+      - name: Restore the compiled executable
+        uses: ./.github/actions/restore-arm64-executable
+        with:
+          artifact-id: ${{ needs.compile-windows.outputs.executable_artifact_id }}
+          platform: windows
+          target: aarch64-pc-windows-msvc
+          binary: scratchpad-dev.exe
+
+      - name: Ensure Windows signing runtime
+        run: ./scripts/ensure-windows-signing-runtime.ps1
+
+      - name: Set up Windows signing
+        env:
+          ARTIFACT_SIGNING_ENDPOINT: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
+          ARTIFACT_SIGNING_ACCOUNT: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
+          ARTIFACT_SIGNING_PROFILE: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+        run: ./scripts/setup-windows-signing.ps1 -Description 'Scratchpad Development'
+
+      - name: Bundle and sign the Windows installers
+        run: >-
+          npm run tauri -- bundle --target aarch64-pc-windows-msvc --bundles nsis,msi
+          --config src-tauri/tauri.windows-signing.conf.json
+
       - name: Verify Windows signing and ARM64 payloads
-        if: matrix.os == 'windows'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -238,7 +280,7 @@ jobs:
       - name: Save signed development packages and verification evidence
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: signed-arm64-validation-${{ matrix.os }}
+          name: signed-arm64-validation-windows
           path: ${{ runner.temp }}/arm64-signing-validation
           if-no-files-found: error
           overwrite: true
