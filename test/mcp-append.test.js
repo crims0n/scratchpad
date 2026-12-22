@@ -41,6 +41,34 @@ test("append adds exact text once, preserves metadata, and returns a new revisio
   await assert.rejects(h.writer.request("append_to_note", { ...h.args, content: "Different" }), /different arguments/);
 });
 
+test("an append can reach the total UTF-8 limit, but a further append changes nothing", async () => {
+  const h = harness();
+  const body = "📝".repeat(24_999);
+  h.state.notes[0].content = body;
+  const args = { ...h.args, expectedRevision: h.adapter.revision(h.state.notes[0]), content: "éé" };
+  const first = await h.writer.request("append_to_note", args);
+  assert.deepEqual(await h.writer.request("append_to_note", args), first);
+  await assert.rejects(h.writer.request("append_to_note", {
+    ...args, requestId: "over-limit", expectedRevision: first.revision, content: "x"
+  }), /Appended note would exceed 100000 UTF-8 bytes/);
+  assert.equal(h.saved.length, 1);
+  assert.equal(h.state.notes[0].content, `${body}éé`);
+});
+
+test("a failed append save can still be retried after the user adds text above the limit", async () => {
+  const h = harness();
+  const body = "📝".repeat(24_999);
+  h.state.notes[0].content = body;
+  const args = { ...h.args, expectedRevision: h.adapter.revision(h.state.notes[0]), content: "éé" };
+  const persist = h.adapter.persist;
+  h.adapter.persist = async () => { throw new Error("Disk full"); };
+  await assert.rejects(h.writer.request("append_to_note", args), /Append applied in the editor but save failed/);
+  h.state.notes[0].content += "User edit";
+  h.adapter.persist = persist;
+  await h.writer.request("append_to_note", args);
+  assert.equal(h.saved[0].notes[0].content, `${body}ééUser edit`);
+});
+
 test("live unsaved content and metadata changes invalidate revisions", async () => {
   for (const change of [note => { note.content = "Changed!"; }, note => { note.title = "Renamed"; },
     note => { note.updatedAt++; }, note => { note.isTitleLocked = false; },
@@ -103,8 +131,11 @@ test("typing during persistence is not overwritten by a successful append respon
 
 test("creation permission does not authorize appending; invalid requests have no effect", async () => {
   const h = harness();
-  for (const args of [{ ...h.args, content: "" }, { ...h.args, content: "📝".repeat(25001) }, { ...h.args, expectedRevision: "" }, { ...h.args, noteId: "missing" }]) {
+  for (const args of [{ ...h.args, content: "" }, { ...h.args, content: "📝".repeat(25001) }, { ...h.args, noteId: "missing" }]) {
     await assert.rejects(h.writer.request("append_to_note", args));
+  }
+  for (const expectedRevision of ["", "é".repeat(65), ` ${"x".repeat(128)}`]) {
+    await assert.rejects(h.writer.request("append_to_note", { ...h.args, expectedRevision }), /Editing requires/);
   }
   h.state.enabled = true;
   h.state.editEnabled = false;
