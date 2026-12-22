@@ -20,7 +20,7 @@ import { renderMarkdown, resolveLinkAction, sanitizeMarkdownHtml } from "./markd
 import { downloadNoteFile, noteExportFilename } from "./note-export.js";
 import { buildNoteHtml, htmlExportFilename, HTML_EXPORT_COLORS } from "./note-html-export.js";
 import { printNoteDocument } from "./note-print.js";
-import { getNotePreview } from "./note-preview.js";
+import { createSidebarUi } from "./sidebar-ui.js";
 import { createNoteFormatDetector } from "./note-format.js";
 import { ACTIVE_TEXT_PROPERTIES, DERIVED_THEME_PROPERTIES, deriveThemeSurfaceColors, isValidColor } from "./theme-colors.js";
 import { createCssColorResolver, createOpaqueColorParser, isColorDark } from "./css-color.js";
@@ -340,8 +340,6 @@ let contextMenuNoteId = null;
 let contextMenuFolderId = null;
 let editingFolderId = null;
 let isCreatingFolder = false;
-let cancelSidebarDrag = null;
-let sidebarRefreshPending = false;
 const collapsedFolderIds = new Set();
 let isMatchCaseMode = false;
 let isExactMatchMode = false;
@@ -355,10 +353,6 @@ let highlightSettledRedrawTimer = null;
 let highlightResizeObserver = null;
 let nativeWindowResizeUnlisten = null;
 let nativeAboutUnlisten = null;
-// Sidebar search scans every note's title and content, so it waits for a
-// pause in typing; clearing the search applies at once.
-const SIDEBAR_SEARCH_DEBOUNCE_MS = 150;
-let sidebarSearchTimer = null;
 let pageExited = false;
 const pageExitReleases = new Set();
 
@@ -378,7 +372,7 @@ function releaseOnPageExit(release) {
 
 function releasePageListeners() {
   pageExited = true;
-  cancelSidebarDrag?.();
+  sidebarUi.destroy();
   for (const release of pageExitReleases) {
     try { release(); } catch (error) { console.error("Failed to release a listener", error); }
   }
@@ -489,7 +483,7 @@ const mcpWriter = createMcpWriter({
       populateSecondaryNoteSelect();
       if (isFindResultsOpen && isFindAllNotesMode) renderFindResults();
       if (isFindBarOpen) runFind({ preserveActive: true, selectActive: false });
-      requestSidebarRefresh();
+      requestSidebarRefresh(note.id);
     } catch (error) {
       console.error("Could not render MCP note change", error);
     }
@@ -1037,302 +1031,44 @@ function clearEmptyCollectionUi() {
 const getNoteFormat = createNoteFormatDetector();
 const FORMAT_NAMES = { MD: "Markdown", TXT: "Plain Text" };
 
-function trackSidebarDrag(pointerId, { move, drop, cleanup }) {
-  function finish(dropped) {
-    window.removeEventListener("pointermove", onPointerMove);
-    window.removeEventListener("pointerup", onPointerUp);
-    window.removeEventListener("pointercancel", onPointerCancel);
-    window.removeEventListener("blur", onBlur);
-    cancelSidebarDrag = null;
-    cleanup(dropped);
-  }
-
-  function onPointerMove(event) {
-    if (event.pointerId === pointerId) move(event);
-  }
-
-  function onPointerUp(event) {
-    if (event.pointerId !== pointerId) return;
-    finish(true);
-    drop();
-    // Let the click from this pointer sequence reach the original row first.
-    if (sidebarRefreshPending) setTimeout(flushSidebarRefresh, 0);
-  }
-
-  function onPointerCancel(event) {
-    if (event.pointerId === pointerId) onBlur();
-  }
-
-  function onBlur() {
-    finish(false);
-    flushSidebarRefresh();
-  }
-
-  cancelSidebarDrag = () => finish(false);
-  window.addEventListener("pointermove", onPointerMove);
-  window.addEventListener("pointerup", onPointerUp);
-  window.addEventListener("pointercancel", onPointerCancel);
-  window.addEventListener("blur", onBlur);
-}
-
-function createNoteListItem(note) {
-    const item = document.createElement("li");
-    item.className = `note-item ${note.id === activeNoteId ? "active" : ""} ${isNotePinned(note) ? "pinned" : ""}`;
-    item.setAttribute("data-id", note.id);
-    item.setAttribute("data-pinned", String(isNotePinned(note)));
-    item.tabIndex = 0;
-    const format = getNoteFormat(note);
-    item.title = `Detected format: ${format}`;
-    item.setAttribute("aria-label", `Open ${isNotePinned(note) ? "pinned " : ""}${note.title}, detected format ${format}`);
-    if (note.id === activeNoteId) item.setAttribute("aria-current", "true");
-    
-    const snippet = getNotePreview(note, notePreviewLines, format);
-    
-    const formattedDate = new Date(note.updatedAt).toLocaleDateString(undefined, {
-      month: "short",
-      day: "numeric",
-      hour: "2-digit",
-      minute: "2-digit"
-    });
-
-    item.innerHTML = `
-      <div class="note-item-header">
-        <span class="note-item-title">${escapeHTML(note.title)}</span>
-        <div class="note-item-actions">
-          <button class="note-item-pin" title="${isNotePinned(note) ? "Unpin scratchpad" : "Pin scratchpad to top"}" aria-label="${isNotePinned(note) ? "Unpin" : "Pin"} ${escapeHTML(note.title)}" aria-pressed="${String(isNotePinned(note))}">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14">
-              <path stroke-linecap="round" stroke-linejoin="round" d="M12 17v5M5 17h14M15 3.5l5.5 5.5-3 1.5-4 4-1.5 3-5-5 3-1.5 4-4L15 3.5z" />
-            </svg>
-          </button>
-          <button class="note-item-delete" title="Delete scratchpad" aria-label="Delete ${escapeHTML(note.title)}">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14">
-              <path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-            </svg>
-          </button>
-        </div>
-      </div>
-      <div class="note-item-snippet">${escapeHTML(snippet)}</div>
-      <div class="note-item-meta">
-        <span class="note-item-date">${formattedDate}</span>
-        <span class="note-format-badge" aria-hidden="true">${format}</span>
-      </div>
-    `;
-    item.querySelectorAll("button").forEach(button => { button.disabled = isLocalRecoveryBlocked(); });
-    
-    let isItemDragged = false;
-
-    // Switch to selected note on click
-    item.addEventListener("click", (e) => {
-      if (isItemDragged) {
-        isItemDragged = false;
-        return;
-      }
+const sidebarUi = createSidebarUi({
+  noteList, sidebar, searchInput, splitDropOverlay, getNoteFormat,
+  getState: () => ({
+    notes, folders, activeNoteId, collapsedFolderIds, isCreatingFolder,
+    editingFolderId, notePreviewLines, readOnly: isLocalRecoveryBlocked()
+  }),
+  isMutationBlocked: isCollectionMutationBlocked,
+  isRefreshBlocked: () => pageExited || isCreatingFolder || editingFolderId !== null,
+  actions: {
+    selectNote(noteId) {
       if (isSplitNoteMode && activePane === "secondary") {
-        openNoteInSecondaryPane(note.id);
+        openNoteInSecondaryPane(noteId);
       } else {
-        activeNoteId = note.id;
-        renderNoteList(searchInput.value);
+        activeNoteId = noteId;
+        sidebarUi.selectActive(noteId);
         loadActiveNote();
       }
-    });
-
-    item.addEventListener("keydown", (e) => {
-      if ((e.key === "Enter" || e.key === " ") && !e.target.closest("button")) {
-        e.preventDefault();
-        item.click();
-      }
-    });
-
-    // Right click for context menu (Open to the side, move up/down)
-    item.addEventListener("contextmenu", (e) => {
-      e.stopPropagation();
-      contextMenuNoteId = note.id;
-      showContextMenu(e, note.id);
-    });
-
-    // Pointer-based drag and drop for rock-solid reordering in desktop webviews
-    item.addEventListener("pointerdown", (e) => {
-      if (isCollectionMutationBlocked() || cancelSidebarDrag) return;
-      if (e.button !== 0 || e.target.closest("button")) return;
-      
-      const pointerId = e.pointerId;
-      try {
-        item.setPointerCapture(pointerId);
-      } catch (err) {}
-
-      const startX = e.clientX;
-      const startY = e.clientY;
-      let hasDragged = false;
-      let dragAvatar = null;
-      let dropTarget = null;
-      let dropPosition = "bottom";
-      let isOverSplitDropZone = false;
-      let sidebarRight = 0;
-      let highlighted = null;
-
-      // Only the element currently marked as a drop target carries a marker
-      // class, so moving it never sweeps every row in the sidebar.
-      function setDropHighlight(element, ...classNames) {
-        if (highlighted && highlighted !== element) {
-          highlighted.classList.remove("drag-over-top", "drag-over-bottom", "drag-over-folder");
-        }
-        highlighted = element;
-        if (!element) return;
-        element.classList.remove("drag-over-top", "drag-over-bottom", "drag-over-folder");
-        element.classList.add(...classNames);
-      }
-
-      function onPointerMove(moveEvent) {
-        const dx = moveEvent.clientX - startX;
-        const dy = moveEvent.clientY - startY;
-
-        // 4px threshold to distinguish normal click from dragging
-        if (!hasDragged && Math.hypot(dx, dy) > 4) {
-          hasDragged = true;
-          isItemDragged = true;
-          item.classList.add("dragging");
-
-          dragAvatar = item.cloneNode(true);
-          dragAvatar.className = "note-item drag-avatar";
-          dragAvatar.style.width = `${item.offsetWidth}px`;
-          dragAvatar.style.position = "fixed";
-          dragAvatar.style.pointerEvents = "none";
-          dragAvatar.style.zIndex = "9999";
-          dragAvatar.style.opacity = "0.9";
-          dragAvatar.style.left = `${moveEvent.clientX - 20}px`;
-          dragAvatar.style.top = `${moveEvent.clientY - 20}px`;
-          // The sidebar does not resize during a drag; measure it once.
-          sidebarRight = sidebar.getBoundingClientRect().right;
-          document.body.appendChild(dragAvatar);
-        }
-
-        if (hasDragged && dragAvatar) {
-          // Read layout before writing anything, so each move costs at most one
-          // layout. The avatar ignores pointer events, so it never hides the
-          // element under the cursor from elementFromPoint.
-          const isPastSidebar = moveEvent.clientX > (sidebarRight + 10);
-          const elemBelow = isPastSidebar ? null : document.elementFromPoint(moveEvent.clientX, moveEvent.clientY);
-          const targetItem = elemBelow ? elemBelow.closest(".note-item:not(.drag-avatar)") : null;
-          const targetFolder = elemBelow ? elemBelow.closest(".note-folder-header[data-accept-notes='true']") : null;
-          const targetNote = targetItem
-            ? notes.find(candidate => candidate.id === targetItem.getAttribute("data-id"))
-            : null;
-          const isSameSection = targetNote && (
-            noteSectionId(targetNote, folders) === noteSectionId(note, folders)
-          );
-          const canDropOnItem = Boolean(
-            targetItem &&
-            targetItem !== item &&
-            (isSameSection || !isNotePinned(targetNote))
-          );
-          const targetRect = canDropOnItem ? targetItem.getBoundingClientRect() : null;
-
-          dragAvatar.style.left = `${moveEvent.clientX - 20}px`;
-          dragAvatar.style.top = `${moveEvent.clientY - 20}px`;
-
-          if (isPastSidebar) {
-            // Dragging over the editor workspace!
-            setDropHighlight(null);
-            dropTarget = null;
-            isOverSplitDropZone = true;
-            splitDropOverlay.style.display = "flex";
-          } else {
-            // Inside the sidebar list: Reordering mode
-            isOverSplitDropZone = false;
-            splitDropOverlay.style.display = "none";
-
-            if (canDropOnItem) {
-              dropTarget = targetItem;
-              const isTop = (moveEvent.clientY - targetRect.top) < (targetRect.height / 2);
-              dropPosition = isTop ? "top" : "bottom";
-              setDropHighlight(targetItem, isTop ? "drag-over-top" : "drag-over-bottom");
-            } else if (targetFolder) {
-              dropTarget = targetFolder;
-              dropPosition = "folder";
-              setDropHighlight(targetFolder, "drag-over-folder");
-            } else {
-              setDropHighlight(null);
-              dropTarget = null;
-            }
-          }
-        }
-      }
-
-      function cleanupPointerDrag(dropped) {
-        try {
-          item.releasePointerCapture(pointerId);
-        } catch (err) {}
-
-        dragAvatar?.remove();
-        splitDropOverlay.style.display = "none";
-        item.classList.remove("dragging");
-        setDropHighlight(null);
-        if (dropped && isItemDragged) {
-          setTimeout(() => { isItemDragged = false; }, 0);
-        } else {
-          isItemDragged = false;
-        }
-      }
-
-      function onPointerUp() {
-        if (isCollectionMutationBlocked()) return;
-
-        if (hasDragged && isOverSplitDropZone) {
-          if (openNoteInSecondaryPane(note.id)) showNotification(`Opened "${note.title}" side-by-side`);
-        } else if (hasDragged && dropTarget) {
-          if (dropPosition === "folder") {
-            const sectionId = dropTarget.dataset.sectionId;
-            const folderId = sectionId === UNFILED_SECTION_ID ? null : sectionId;
-            moveNoteToFolder(note.id, folderId);
-          } else {
-            const targetId = dropTarget.getAttribute("data-id");
-            if (!targetId || targetId === note.id) return;
-            const fromIndex = notes.findIndex(n => n.id === note.id);
-            const toIndex = notes.findIndex(n => n.id === targetId);
-
-            if (fromIndex !== -1 && toIndex !== -1) {
-              const [draggedNote] = notes.splice(fromIndex, 1);
-              const targetNote = notes.find(n => n.id === targetId);
-              if (noteSectionId(draggedNote, folders) !== noteSectionId(targetNote, folders)) {
-                draggedNote.folderId = validFolderId(targetNote?.folderId, folders);
-                draggedNote.isPinned = false;
-              }
-              let targetIndex = notes.findIndex(n => n.id === targetId);
-              if (dropPosition === "bottom") {
-                targetIndex += 1;
-              }
-              notes.splice(targetIndex, 0, draggedNote);
-
-              saveNotesToStorage({ syncWorkspace: true });
-              renderNoteList(searchInput.value);
-              populateSecondaryNoteSelect();
-              showNotification("Notes reordered");
-            }
-          }
-        }
-      }
-
-      trackSidebarDrag(pointerId, { move: onPointerMove, drop: onPointerUp, cleanup: cleanupPointerDrag });
-    });
-    
-    item.querySelector(".note-item-pin").addEventListener("click", (e) => {
-      e.stopPropagation();
-      toggleNotePinned(note.id);
-    });
-
-    // Delete listener
-    item.querySelector(".note-item-delete").addEventListener("click", (e) => {
-      deleteNote(note.id, e);
-    });
-
-    return item;
-}
-
-function folderIconMarkup() {
-  return `<svg class="note-folder-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-    <path stroke-linecap="round" stroke-linejoin="round" d="M3 6.75A1.75 1.75 0 014.75 5h4l2 2h8.5A1.75 1.75 0 0121 8.75v8.5A1.75 1.75 0 0119.25 19H4.75A1.75 1.75 0 013 17.25V6.75z" />
-  </svg>`;
-}
+    },
+    openToSide(noteId) {
+      const note = notes.find((candidate) => candidate.id === noteId);
+      if (note && openNoteInSecondaryPane(noteId)) showNotification(`Opened "${note.title}" side-by-side`);
+    },
+    togglePinned: toggleNotePinned,
+    deleteNote,
+    showContextMenu,
+    toggleFolder: toggleFolderCollapsed,
+    finishFolderEdit,
+    cancelFolderEdit() {
+      editingFolderId = null;
+      isCreatingFolder = false;
+      renderNoteList(searchInput.value);
+    },
+    moveNote: moveNoteToFolder,
+    reorderNote: reorderSidebarNote,
+    reorderFolder: reorderSidebarFolder
+  }
+});
+const { render: renderNoteList, requestRefresh: requestSidebarRefresh } = sidebarUi;
 
 function persistCollapsedFolders() {
   prefs.set(COLLAPSED_FOLDERS_KEY, JSON.stringify([...collapsedFolderIds]));
@@ -1346,38 +1082,6 @@ function toggleFolderCollapsed(sectionId) {
   }
   persistCollapsedFolders();
   renderNoteList(searchInput.value);
-  const matchingHeader = [...noteList.querySelectorAll(".note-folder-header")]
-    .find((header) => header.dataset.sectionId === sectionId);
-  matchingHeader?.querySelector(".note-folder-toggle")?.focus({ preventScroll: true });
-}
-
-function renderFolderEditor(folder = null) {
-  const section = document.createElement("li");
-  section.className = "note-folder-section";
-  const header = document.createElement("div");
-  header.className = "note-folder-header";
-  header.innerHTML = `${folderIconMarkup()}<input class="note-folder-input" aria-label="${folder ? "Rename folder" : "New folder name"}" maxlength="80" value="${escapeHTML(folder?.name || "")}" placeholder="Folder name">`;
-  section.appendChild(header);
-  noteList.appendChild(section);
-
-  const input = header.querySelector("input");
-  const finish = () => finishFolderEdit(input.value, folder?.id || null);
-  input.addEventListener("keydown", (event) => {
-    if (event.key === "Enter") {
-      event.preventDefault();
-      finish();
-    } else if (event.key === "Escape") {
-      event.preventDefault();
-      editingFolderId = null;
-      isCreatingFolder = false;
-      renderNoteList(searchInput.value);
-    }
-  });
-  input.addEventListener("blur", finish);
-  queueMicrotask(() => {
-    input.focus();
-    input.select();
-  });
 }
 
 function finishFolderEdit(rawName, folderId) {
@@ -1493,178 +1197,37 @@ function moveNoteToFolder(noteId, folderId) {
   showNotification(`Moved note to ${folderName}`);
 }
 
-function attachFolderDrag(header, folder) {
-  header.addEventListener("pointerdown", (event) => {
-    if (isCollectionMutationBlocked() || cancelSidebarDrag) return;
-    if (event.button !== 0 || event.target.closest("input")) return;
-    const pointerId = event.pointerId;
-    const startX = event.clientX;
-    const startY = event.clientY;
-    let hasDragged = false;
-    let hasPointerCapture = false;
-    let avatar = null;
-    let targetHeader = null;
+function reorderSidebarNote(noteId, targetId, position) {
+  const fromIndex = notes.findIndex((note) => note.id === noteId);
+  const target = notes.find((note) => note.id === targetId);
+  if (fromIndex === -1 || !target || noteId === targetId) return;
 
-    function onPointerMove(moveEvent) {
-      if (!hasDragged && Math.hypot(moveEvent.clientX - startX, moveEvent.clientY - startY) > 4) {
-        hasDragged = true;
-        try {
-          header.setPointerCapture(pointerId);
-          hasPointerCapture = true;
-        } catch (error) {}
-        header.dataset.justDragged = "true";
-        header.classList.add("dragging");
-        avatar = header.cloneNode(true);
-        avatar.className = "note-folder-header drag-avatar";
-        avatar.style.width = `${header.offsetWidth}px`;
-        document.body.appendChild(avatar);
-      }
-      if (!hasDragged || !avatar) return;
-      // Hit-test before moving the avatar (which ignores pointer events), and
-      // move the marker class only when the target changes.
-      const below = document.elementFromPoint(moveEvent.clientX, moveEvent.clientY);
-      avatar.style.left = `${moveEvent.clientX - 18}px`;
-      avatar.style.top = `${moveEvent.clientY - 14}px`;
-      const candidate = below?.closest(".note-folder-header[data-user-folder='true']");
-      const nextTarget = candidate && candidate !== header ? candidate : null;
-      if (nextTarget !== targetHeader) {
-        targetHeader?.classList.remove("drag-over-folder");
-        nextTarget?.classList.add("drag-over-folder");
-        targetHeader = nextTarget;
-      }
-    }
-
-    function cleanupPointerDrag(dropped) {
-      if (hasPointerCapture) {
-        try { header.releasePointerCapture(pointerId); } catch (error) {}
-      }
-      avatar?.remove();
-      header.classList.remove("dragging");
-      targetHeader?.classList.remove("drag-over-folder");
-      if (dropped && hasDragged) {
-        setTimeout(() => delete header.dataset.justDragged, 0);
-      } else {
-        delete header.dataset.justDragged;
-      }
-    }
-
-    function onPointerUp() {
-      if (isCollectionMutationBlocked()) return;
-      if (!hasDragged || !targetHeader) return;
-      const fromIndex = folders.findIndex((candidate) => candidate.id === folder.id);
-      const targetIndex = folders.findIndex((candidate) => candidate.id === targetHeader.dataset.sectionId);
-      if (fromIndex === -1 || targetIndex === -1) return;
-      const updated = [...folders];
-      const [dragged] = updated.splice(fromIndex, 1);
-      const adjustedTarget = updated.findIndex((candidate) => candidate.id === targetHeader.dataset.sectionId);
-      updated.splice(adjustedTarget + (fromIndex < targetIndex ? 1 : 0), 0, dragged);
-      folders = updated;
-      saveNotesToStorage({ syncWorkspace: true });
-      renderNoteList(searchInput.value);
-      populateSecondaryNoteSelect();
-      showNotification("Folders reordered");
-    }
-
-    trackSidebarDrag(pointerId, { move: onPointerMove, drop: onPointerUp, cleanup: cleanupPointerDrag });
-  });
-}
-
-function renderNoteSection({ id, name, sectionNotes, folder = null, acceptNotes = false }, filterActive) {
-  const collapsed = !filterActive && collapsedFolderIds.has(id);
-  const section = document.createElement("li");
-  section.className = `note-folder-section${collapsed ? " collapsed" : ""}`;
-  section.dataset.sectionId = id;
-
-  const header = document.createElement("div");
-  header.className = "note-folder-header";
-  header.dataset.sectionId = id;
-  header.dataset.acceptNotes = String(acceptNotes);
-  header.dataset.userFolder = String(Boolean(folder));
-  header.innerHTML = `<button class="note-folder-toggle" type="button" aria-expanded="${String(!collapsed)}" aria-label="${collapsed ? "Expand" : "Collapse"} ${escapeHTML(name)}">
-      <span class="note-folder-chevron" aria-hidden="true">▾</span>
-      ${folderIconMarkup()}
-      <span class="note-folder-name">${escapeHTML(name)}</span>
-    </button>
-    <span class="note-folder-count" aria-label="${sectionNotes.length} ${sectionNotes.length === 1 ? "note" : "notes"}">${sectionNotes.length}</span>`;
-  header.querySelector("button").addEventListener("click", () => {
-    if (header.dataset.justDragged === "true") {
-      delete header.dataset.justDragged;
-      return;
-    }
-    toggleFolderCollapsed(id);
-  });
-  if (folder) {
-    header.addEventListener("contextmenu", (event) => {
-      event.stopPropagation();
-      showContextMenu(event, null, folder.id);
-    });
-    attachFolderDrag(header, folder);
+  const [dragged] = notes.splice(fromIndex, 1);
+  if (noteSectionId(dragged, folders) !== noteSectionId(target, folders)) {
+    dragged.folderId = validFolderId(target.folderId, folders);
+    dragged.isPinned = false;
   }
-  section.appendChild(header);
-
-  const sectionList = document.createElement("ul");
-  sectionList.className = "note-folder-notes";
-  sectionList.setAttribute("aria-label", `${name} notes`);
-  sectionNotes.forEach((note) => sectionList.appendChild(createNoteListItem(note)));
-  section.appendChild(sectionList);
-  noteList.appendChild(section);
-}
-
-function requestSidebarRefresh() {
-  sidebarRefreshPending = true;
-  flushSidebarRefresh();
-}
-
-function flushSidebarRefresh() {
-  if (!sidebarRefreshPending || pageExited || isCreatingFolder || editingFolderId !== null || cancelSidebarDrag) return;
+  const index = notes.indexOf(target);
+  notes.splice(index + (position === "bottom" ? 1 : 0), 0, dragged);
+  saveNotesToStorage({ syncWorkspace: true });
   renderNoteList(searchInput.value);
+  populateSecondaryNoteSelect();
+  showNotification("Notes reordered");
 }
 
-function renderNoteList(filter = "") {
-  // Explicit changes that rebuild the list invalidate any existing drag targets.
-  cancelSidebarDrag?.();
-  sidebarRefreshPending = false;
-  // Any render uses the search text as it is now, so a pending debounced one
-  // has nothing left to do.
-  clearTimeout(sidebarSearchTimer);
-  sidebarSearchTimer = null;
-  noteList.innerHTML = "";
-  const query = filter.trim().toLocaleLowerCase();
-  const filteredNotes = notes.filter((note) => (
-    !query || note.title.toLocaleLowerCase().includes(query) || note.content.toLocaleLowerCase().includes(query)
-  ));
+function reorderSidebarFolder(folderId, targetId) {
+  const fromIndex = folders.findIndex((folder) => folder.id === folderId);
+  const targetIndex = folders.findIndex((folder) => folder.id === targetId);
+  if (fromIndex === -1 || targetIndex === -1 || folderId === targetId) return;
 
-  const { pinned: pinnedNotes, byFolder, topLevel: topLevelNotes } = groupNotesByFolder(filteredNotes, folders);
-  pinnedNotes.forEach((note) => noteList.appendChild(createNoteListItem(note)));
-  if (pinnedNotes.length > 0) {
-    const divider = document.createElement("li");
-    divider.className = "pinned-notes-divider";
-    divider.setAttribute("aria-hidden", "true");
-    noteList.appendChild(divider);
-  }
-
-  if (isCreatingFolder) renderFolderEditor();
-
-  let renderedFolderCount = 0;
-  folders.forEach((folder) => {
-    if (editingFolderId === folder.id) {
-      renderFolderEditor(folder);
-      renderedFolderCount += 1;
-      return;
-    }
-    const sectionNotes = byFolder.get(folder.id);
-    if (query && sectionNotes.length === 0) return;
-    renderNoteSection({ id: folder.id, name: folder.name, sectionNotes, folder, acceptNotes: true }, Boolean(query));
-    renderedFolderCount += 1;
-  });
-
-  if (renderedFolderCount > 0 && topLevelNotes.length > 0) {
-    const divider = document.createElement("li");
-    divider.className = "top-level-notes-divider";
-    divider.setAttribute("aria-hidden", "true");
-    noteList.appendChild(divider);
-  }
-  topLevelNotes.forEach((note) => noteList.appendChild(createNoteListItem(note)));
+  const updated = [...folders];
+  const [dragged] = updated.splice(fromIndex, 1);
+  updated.splice(targetIndex, 0, dragged);
+  folders = updated;
+  saveNotesToStorage({ syncWorkspace: true });
+  renderNoteList(searchInput.value);
+  populateSecondaryNoteSelect();
+  showNotification("Folders reordered");
 }
 
 // A workspace owns its own storage. Local storage holds the local-only
@@ -1986,7 +1549,7 @@ function handleEditorInput() {
   triggerSavingState();
 
   // Save notes locally
-  scheduleNoteSave(activeNote.id, requestSidebarRefresh);
+  scheduleNoteSave(activeNote.id, () => requestSidebarRefresh(activeNote.id));
 
   // Live markdown compilation
   clearTimeout(primaryPreviewDebounceTimer);
@@ -2013,7 +1576,7 @@ function handleTitleInput() {
   triggerSavingState();
   
   scheduleNoteSave(activeNote.id, () => {
-    requestSidebarRefresh();
+    requestSidebarRefresh(activeNote.id);
     populateSecondaryNoteSelect();
   });
 }
@@ -3071,20 +2634,6 @@ function attachEventListeners() {
     createNote();
   });
   newFolderBtn.addEventListener("click", startFolderCreation);
-
-  // Search filter
-  searchInput.addEventListener("input", (e) => {
-    clearTimeout(sidebarSearchTimer);
-    sidebarSearchTimer = null;
-    if (!e.target.value.trim()) {
-      requestSidebarRefresh();
-      return;
-    }
-    sidebarSearchTimer = setTimeout(() => {
-      sidebarSearchTimer = null;
-      requestSidebarRefresh();
-    }, SIDEBAR_SEARCH_DEBOUNCE_MS);
-  });
 
   // Layout mode controls
   modeEditBtn.addEventListener("click", () => setLayoutMode("edit"));
@@ -4503,7 +4052,7 @@ function activateFindResult(button, focusEditor) {
 
   if (noteId !== activeNoteId) {
     activeNoteId = noteId;
-    renderNoteList(searchInput.value);
+    sidebarUi.selectActive(noteId);
     loadActiveNote();
   }
 
@@ -5219,7 +4768,7 @@ function handleSecondaryEditorInput() {
 
   triggerSavingState();
 
-  scheduleNoteSave(note.id, requestSidebarRefresh);
+  scheduleNoteSave(note.id, () => requestSidebarRefresh(note.id));
 
   clearTimeout(secondaryPreviewDebounceTimer);
   secondaryPreviewDebounceTimer = setTimeout(() => {
@@ -5243,7 +4792,7 @@ function handleSecondaryTitleInput() {
   triggerSavingState();
 
   scheduleNoteSave(note.id, () => {
-    requestSidebarRefresh();
+    requestSidebarRefresh(note.id);
     populateSecondaryNoteSelect();
   });
 }
