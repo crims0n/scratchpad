@@ -198,6 +198,49 @@ test("retrying local recovery reloads repaired trash and restores editing", asyn
   dispose(app);
 });
 
+for (const action of ["retry", "replace"]) {
+  test(`local recovery (${action}) publishes a new MCP collection identity`, async t => {
+    const app = await boot({ storage: { scratchpad_notes: [note], scratchpad_folders: folders, scratchpad_trash: "{" },
+      handlers: { start_mcp_server: () => ({ command: "/scratchpad", args: ["--mcp-stdio"] }) } });
+    t.after(() => dispose(app));
+    const snapshot = () => app.invocations.findLast(call => call.command === "update_mcp_snapshot").args;
+    const createNote = async (collectionId, requestId) => {
+      await app.emit("mcp-write-request", { ticket: requestId, operation: "create_note",
+        arguments: { collectionId, requestId, title: "Agent note", content: "Agent body" } });
+      return app.invocations.findLast(call => call.command === "complete_mcp_write" && call.args.ticket === requestId).args.result;
+    };
+
+    app.click("agent-access-toggle-btn");
+    await app.settle();
+    app.click("mcp-permission-create_note");
+    await app.settle();
+    const before = snapshot();
+
+    if (action === "retry") {
+      app.storage.setItem("scratchpad_trash", JSON.stringify([deleted]));
+      app.click("local-recovery-retry-btn");
+    } else {
+      app.click("local-recovery-replace-btn");
+      app.click("local-recovery-confirm-btn");
+    }
+    await app.settle(100);
+
+    const after = snapshot();
+    assert.notEqual(after.collectionId, before.collectionId);
+    assert.notEqual(after.noteRevisions[note.id], before.noteRevisions[note.id]);
+    assert.notEqual(after.folderRevisions.work, before.folderRevisions.work);
+    assert.deepEqual(app.read("scratchpad_notes"), [note]);
+    const stale = await createNote(before.collectionId, "stale");
+    assert.equal(stale.ok, false);
+    assert.match(stale.error, /Collection changed/);
+    assert.deepEqual(app.read("scratchpad_notes"), [note]);
+
+    const current = await createNote(after.collectionId, "current");
+    assert.equal(current.ok, true);
+    assert.equal(app.read("scratchpad_notes").find(entry => entry.id === current.note.id).content, "Agent body");
+  });
+}
+
 test("invalid parsed note shapes and records are preserved on a second launch", async () => {
   for (const original of ["{}", "null", "[null]", JSON.stringify([{ ...note, content: null }])]) {
     const app = await boot({ storage: { scratchpad_notes: original } });
