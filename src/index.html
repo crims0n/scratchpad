@@ -138,6 +138,7 @@
                 <p id="collection-menu-scope" hidden>Backup and restore apply to Local notes.</p>
                 <button class="dropdown-item" id="collection-backup-btn" aria-describedby="workspace-menu-storage workspace-menu-value collection-menu-scope">Back Up Collection…</button>
                 <button class="dropdown-item" id="collection-restore-btn" aria-haspopup="dialog" aria-describedby="workspace-menu-storage workspace-menu-value collection-menu-scope">Restore Collection…</button>
+                <button class="dropdown-item" id="collection-export-markdown-btn" aria-haspopup="dialog" aria-describedby="workspace-menu-storage workspace-menu-value">Export Collection as Markdown…</button>
                 <button class="dropdown-item" id="local-clear-btn" aria-haspopup="dialog" aria-describedby="local-clear-menu-scope">Clear Local Collection…</button>
                 <p id="local-clear-menu-scope" hidden>Clears only local notes, folders, and trash.</p>
               </div>
@@ -402,7 +403,8 @@
       <div class="help-modal-body">
         <p id="collection-backup-target"></p>
         <p id="collection-backup-status" role="status" aria-live="polite"></p>
-        <p>Backups include active and trashed note content and are not encrypted. Keep them private. Preferences, themes, workspace paths, and MCP configuration are not included.</p>
+        <p id="collection-backup-privacy">Backups include active and trashed note content and are not encrypted. Keep them private. Preferences, themes, workspace paths, and MCP configuration are not included.</p>
+        <p id="collection-export-privacy" hidden>Markdown files contain unencrypted note content. Keep them private.</p>
         <p id="collection-backup-preflight">Close other Scratchpad instances using this collection before continuing.</p>
         <p id="collection-backup-safety" hidden></p>
         <button id="collection-restore-cancel" class="mcp-config-copy-btn" type="button">Cancel</button>
@@ -698,6 +700,7 @@
           <div class="shortcuts-section">
             <h4 class="shortcuts-heading">Back up, restore, and clear</h4>
             <p class="shortcuts-note">Use the menu’s <strong>Back Up Collection…</strong> and <strong>Restore Collection…</strong> actions to save or replace the open local/workspace collection, including folders, order, pins, and trash. Restore validates the backup and retains a verified safety copy before replacement; it does not merge. Preferences, themes, workspace paths, MCP configuration, and earlier recovery archives are excluded. Copy important backups outside the app data directory. Backups are unencrypted; keep them private. If a local restore is interrupted, Scratchpad recovers its checkpoint at startup; if recovery fails, local data stays read-only and <strong>Retry reading</strong> retries recovery.</p>
+            <p class="shortcuts-note">Choose <strong>Export Collection as Markdown…</strong> in the desktop app to save the current collection’s active notes as UTF-8 <code>.md</code> files in a new timestamped folder. Scratchpad saves pending edits first, keeps the folder layout, and gives duplicate names numbered suffixes. Trash is excluded. Keep the exported files private.</p>
             <p class="shortcuts-note">In the desktop app, return to <strong>Local notes</strong> and choose <strong>Clear Local Collection…</strong> to remove local notes, folders, and trash. Review the counts and type the exact word <strong>DELETE</strong> to enable clearing. A verified safety backup is retained first; use <strong>Restore Collection…</strong> to recover it. Preferences, themes, workspace files, and existing backup/recovery copies stay untouched. Cancel/Escape changes nothing. This is not secure erasure; safety copies are unencrypted. Recover unreadable data before clearing and close other instances using the local collection.</p>
           </div>
           <div class="shortcuts-section">
