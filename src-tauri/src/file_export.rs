@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::fs::{self, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::path::Path;
 
 // Directory fsync is best-effort durability. FAT32/exFAT, SMB, and many FUSE
@@ -54,6 +54,10 @@ fn file_matches(path: &Path, expected: &[u8]) -> std::io::Result<bool> {
 }
 
 pub(crate) fn write_new_verified(path: &Path, content: &str) -> Result<(), String> {
+    create_verified(path, content).map_err(|error| error.to_string())
+}
+
+pub(crate) fn create_verified(path: &Path, content: &str) -> io::Result<()> {
     write_new_verified_with_permissions(path, content, 0o600, None)
 }
 
@@ -62,7 +66,7 @@ fn write_new_verified_with_permissions(
     content: &str,
     _creation_mode: u32,
     _existing_mode: Option<u32>,
-) -> Result<(), String> {
+) -> io::Result<()> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -70,20 +74,18 @@ fn write_new_verified_with_permissions(
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(_creation_mode);
     }
-    let mut file = options.open(path).map_err(|error| error.to_string())?;
-    file.write_all(content.as_bytes())
-        .map_err(|error| error.to_string())?;
-    file.sync_all().map_err(|error| error.to_string())?;
-    if !file_matches(path, content.as_bytes()).map_err(|error| error.to_string())? {
-        return Err("Export verification failed".into());
+    let mut file = options.open(path)?;
+    file.write_all(content.as_bytes())?;
+    file.sync_all()?;
+    if !file_matches(path, content.as_bytes())? {
+        return Err(io::Error::other("Export verification failed"));
     }
     // Verify while staging is readable, before restoring a write-only mode.
     #[cfg(unix)]
     if let Some(mode) = _existing_mode {
         use std::os::unix::fs::PermissionsExt;
-        file.set_permissions(fs::Permissions::from_mode(mode))
-            .map_err(|error| error.to_string())?;
-        file.sync_all().map_err(|error| error.to_string())?;
+        file.set_permissions(fs::Permissions::from_mode(mode))?;
+        file.sync_all()?;
     }
     drop(file);
     Ok(())
@@ -121,6 +123,7 @@ pub(crate) fn export_note(path: &Path, content: &str) -> Result<(), String> {
             },
             existing_mode,
         )
+        .map_err(|error| error.to_string())
     })
 }
 

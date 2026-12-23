@@ -12,6 +12,7 @@ use tauri::{
 #[cfg(all(feature = "appstore", target_os = "macos"))]
 mod appstore_files;
 mod backup;
+mod collection_markdown;
 mod file_export;
 mod file_import;
 #[cfg(target_os = "macos")]
@@ -1059,6 +1060,7 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             note_print::close_note_print,
             save_recovery_file_native,
             save_collection_backup,
+            collection_markdown::export_collection_markdown,
             read_collection_backup,
             preserve_collection_backup,
             begin_local_restore,

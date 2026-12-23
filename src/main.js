@@ -412,7 +412,7 @@ let isCollectionReady = false;
 let isWorkspaceSwitching = false;
 let isClosePending = false;
 let nativeQuitRequestId = null;
-// Covers backup, restore, and clearing local data: all exclude edits/switches/close.
+// Covers backup, restore, Markdown export, and clearing local data.
 let isCollectionBackupBusy = false;
 
 function enqueueWorkspaceOperation(operation) {
@@ -2179,17 +2179,21 @@ function backupChoice(message, confirmLabel = null) {
   });
 }
 
-async function collectionBackupAction(restoring) {
+async function collectionFileAction(action) {
+  const restoring = action === "Restore";
+  const exporting = action === "Markdown export";
   if (isCollectionTransitionBusy()) return;
   if (isLocalRecoveryBlocked()) {
-    showNotification("Recover unreadable collection data before backing up or restoring");
+    showNotification(exporting ? "Recover unreadable collection data before exporting"
+      : "Recover unreadable collection data before backing up or restoring");
     return;
   }
   if (!window.__TAURI__) {
-    showNotification("Collection backup and restore are available in the desktop app");
+    showNotification(exporting ? "Collection Markdown export is available in the desktop app"
+      : "Collection backup and restore are available in the desktop app");
     return;
   }
-  const transition = beginCollectionTransition("backup", restoring ? "Restore" : "Backup");
+  const transition = beginCollectionTransition("backup", action);
   if (!transition) return;
   const pendingNotes = [...noteSaveDebounceTimers.keys()];
   let didFlush = false;
@@ -2201,13 +2205,18 @@ async function collectionBackupAction(restoring) {
   const cancel = document.getElementById("collection-restore-cancel");
   const previousFocus = actionsBtn;
   const destination = activeDbPath ? `Workspace file: ${activeDbPath}` : "Local notes (stored in this app)";
-  document.getElementById("collection-backup-target").textContent = `${restoring ? "Restore destination" : "Backup source"}: ${destination}\nIncludes notes, folders, and trash.`;
+  const scope = exporting ? "Includes active notes and folders." : "Includes notes, folders, and trash.";
+  const purpose = restoring ? "Restore destination" : exporting ? "Export source" : "Backup source";
+  document.getElementById("collection-backup-target").textContent = `${purpose}: ${destination}\n${scope}`;
   backdrop.style.display = "flex";
   backdrop.setAttribute("aria-hidden", "false");
-  document.getElementById("collection-backup-heading").textContent = restoring ? "Restore collection" : "Back up collection";
+  document.getElementById("collection-backup-heading").textContent = restoring ? "Restore collection"
+    : exporting ? "Export collection as Markdown" : "Back up collection";
+  document.getElementById("collection-backup-privacy").hidden = exporting;
+  document.getElementById("collection-export-privacy").hidden = !exporting;
   safety.hidden = true;
   safety.textContent = "";
-  document.getElementById("collection-backup-preflight").hidden = false;
+  document.getElementById("collection-backup-preflight").hidden = exporting;
   cancel.disabled = true;
   document.getElementById("collection-restore-confirm").hidden = true;
   status.textContent = restoring ? "Choose a collection backup…" : "Saving pending edits…";
@@ -2239,6 +2248,18 @@ async function collectionBackupAction(restoring) {
     didFlush = true;
     if (!await flushPendingSaves()) throw new Error("Pending edits could not be saved; operation stopped");
     setSavedState();
+    if (exporting) {
+      status.textContent = "Choose a destination folder. Scratchpad will write the export into a new folder inside it.";
+      const path = await invoke("export_collection_markdown", {
+        timestamp: new Date().toISOString().replace(/\.\d+Z$/, "Z").replaceAll(":", "-"),
+        folders: folders.map(({ id, name }) => ({ id, name: name.normalize("NFC") })),
+        notes: notes.map(({ title, content, folderId }) => ({ title: title.normalize("NFC"), content, folderId }))
+      });
+      if (path == null) return;
+      if (typeof path !== "string" || !path.trim()) throw new Error("Export folder was not confirmed");
+      await backupChoice(`Exported and verified ${notes.length} ${notes.length === 1 ? "note" : "notes"} in:\n${path}`);
+      return;
+    }
     const safetyContent = serializeBackup({ notes, folders, trash });
     if (!restoring) {
       const path = await invoke("save_collection_backup", { content: safetyContent });
@@ -2290,7 +2311,7 @@ async function collectionBackupAction(restoring) {
       rotateMcpCollectionId();
       await syncMcpSnapshot().catch(snapshotError => console.error("Could not publish recovered collection", snapshotError));
     }
-    await backupChoice(`${restoring ? "Restore" : "Backup"} failed: ${error.message || error}`);
+    await backupChoice(`${action} failed: ${error.message || error}`);
   } finally {
     document.removeEventListener("keydown", blockKeys, true);
     document.removeEventListener("click", blockClicks, true);
@@ -2837,8 +2858,9 @@ function attachEventListeners() {
   exportBtn.addEventListener("click", exportAsMarkdownFile);
   exportHtmlBtn.addEventListener("click", exportAsHtmlFile);
   printNoteBtn.addEventListener("click", printNote);
-  document.getElementById("collection-backup-btn").addEventListener("click", () => collectionBackupAction(false));
-  document.getElementById("collection-restore-btn").addEventListener("click", () => collectionBackupAction(true));
+  document.getElementById("collection-backup-btn").addEventListener("click", () => collectionFileAction("Backup"));
+  document.getElementById("collection-restore-btn").addEventListener("click", () => collectionFileAction("Restore"));
+  document.getElementById("collection-export-markdown-btn").addEventListener("click", () => collectionFileAction("Markdown export"));
   document.getElementById("local-clear-btn").addEventListener("click", clearLocalCollectionAction);
   dbConnectBtn.addEventListener("click", connectDatabase);
   dbDisconnectBtn.addEventListener("click", disconnectDatabase);
@@ -3498,6 +3520,7 @@ function updateDbUiState(isConnected) {
   const location = activeDbPath ? `workspace file:\n${activeDbPath}` : "Local notes, stored in this app";
   document.getElementById("collection-backup-btn").title = `Back up the notes, folders, and trash in ${location}.`;
   document.getElementById("collection-restore-btn").title = `Replace the notes, folders, and trash in ${location} with a backup. This does not merge collections.`;
+  document.getElementById("collection-export-markdown-btn").title = `Save the active notes and folders in ${location} as Markdown files.`;
   setSavedState();
   refreshLocalRecoveryUi();
 }

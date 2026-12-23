@@ -116,7 +116,13 @@ Before replacement, Scratchpad saves and verifies an independent, restorable saf
 
 **Restore Collection…** reads backup files up to **128 MB**.
 
-Backups and safety copies are unencrypted and contain active **and trashed** note content; store them privately and copy important backups somewhere outside the app data directory. Clearing app data also deletes local notes and automatic safety copies. Collection backups are distinct from Markdown/HTML exports (one note) and preserved-data recovery exports (raw damaged data for manual recovery).
+Backups and safety copies are unencrypted and contain active **and trashed** note content; store them privately and copy important backups somewhere outside the app data directory. Clearing app data also deletes local notes and automatic safety copies. Use collection backups to restore collection metadata and trash along with note contents.
+
+### Collection Markdown export
+
+In the desktop app, choose **Export Collection as Markdown…** under **Collection** or **Workspace**. Scratchpad saves pending edits first, then asks you to pick a destination. It creates a fresh timestamped subfolder with one verified UTF-8 `.md` file per active note. Top-level notes sit at the export root and filed notes stay in their folders, including pinned notes. Empty folders are preserved and trash is excluded.
+
+Folder and file names are adjusted for portability. Duplicate names get numbered suffixes such as `Note (2).md`. Existing exports and other files in the destination stay in place. Exported files contain unencrypted note content, so keep them private.
 
 ### Importing text files
 
