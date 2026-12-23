@@ -134,6 +134,11 @@
                 <button class="dropdown-item" id="db-connect-btn" title="Switch to a collection in a portable workspace file. Your local notes stay separate." aria-describedby="collection-menu-description">Open or create workspace…</button>
                 <button class="dropdown-item start-hidden" id="db-disconnect-btn" title="Switch back to the collection stored in this app. Your workspace file stays unchanged." aria-describedby="workspace-menu-return-description">Return to local notes</button>
                 <p id="workspace-menu-return-description" hidden>Switch back to the collection stored in this app. Your workspace file stays unchanged.</p>
+                <div id="recent-workspaces" hidden>
+                  <div class="dropdown-section-title">Recent Workspaces</div>
+                  <div id="recent-workspaces-list"></div>
+                  <button class="dropdown-item" id="clear-recent-workspaces-btn" type="button">Clear recent workspaces</button>
+                </div>
                 <div class="dropdown-divider"></div>
                 <p id="collection-menu-scope" hidden>Backup and restore apply to Local notes.</p>
                 <button class="dropdown-item" id="collection-backup-btn" aria-describedby="workspace-menu-storage workspace-menu-value collection-menu-scope">Back Up Collection…</button>
@@ -690,6 +695,7 @@
           <div class="shortcuts-section">
             <h4 class="shortcuts-heading">Collections and workspaces</h4>
             <p class="shortcuts-note">A <strong>collection</strong> is your notes, folders, and trash. <strong>Local notes</strong> stores one collection in this app; a <strong>workspace file</strong> stores a separate, portable collection. The menu section is labeled <strong>Collection</strong> for local notes, or <strong>Workspace</strong> when a workspace file is active. Hover over actions for descriptions and storage scope; the same information is available to screen readers. Choose <strong>Open or create workspace…</strong> to switch to a workspace, or <strong>Return to local notes</strong> to switch back. Switching does not merge collections or remove your local notes. An uninitialized workspace can receive a one-time copy of readable notes and folders; unreadable local data and local trash are not copied. At startup, if no readable local notes are available, it starts with a fresh welcome note instead. Local folders are copied only when the local collection is not in recovery mode. Opening one from the menu without available notes leaves it empty. An initialized empty workspace stays empty. Backup and restore remain available in both modes; <strong>Clear Local Collection…</strong> is hidden while a workspace is open.</p>
+            <p class="shortcuts-note"><strong>Recent Workspaces</strong> lists up to five workspaces. Hover over a filename to see its full path. If a workspace is unavailable, you can locate the existing file or remove its entry. <strong>Clear recent workspaces</strong> clears the menu history and keeps your current workspace open.</p>
           </div>
           <div class="shortcuts-section">
             <h4 class="shortcuts-heading">Saving, closing, and quitting</h4>

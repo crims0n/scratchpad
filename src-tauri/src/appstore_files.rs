@@ -178,6 +178,62 @@ fn decode_bookmark(text: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
+pub(crate) fn workspace_bookmark_text(workspace: &Path) -> Result<String, String> {
+    create_workspace_bookmark(workspace).map(|data| encode_bookmark(&data))
+}
+
+fn resolve_bookmark(text: &str) -> Option<(Retained<NSURL>, bool)> {
+    let data = decode_bookmark(text)?;
+    let mut stale = Bool::NO;
+    // SAFETY: `stale` outlives the call, and resolving only reads the data.
+    let url = unsafe {
+        NSURL::URLByResolvingBookmarkData_options_relativeToURL_bookmarkDataIsStale_error(
+            &NSData::with_bytes(&data),
+            NSURLBookmarkResolutionOptions::WithSecurityScope
+                | NSURLBookmarkResolutionOptions::WithoutUI,
+            None,
+            &mut stale,
+        )
+    }
+    .ok()?;
+    Some((url, stale.as_bool()))
+}
+
+pub(crate) struct WorkspaceBookmarkAccess {
+    url: Retained<NSURL>,
+    path: PathBuf,
+}
+
+impl WorkspaceBookmarkAccess {
+    pub(crate) fn open(bookmark: &str) -> Result<Self, String> {
+        const UNAVAILABLE: &str = "Scratchpad no longer has saved access to this workspace.";
+        autoreleasepool(|_| {
+            let (url, stale) = resolve_bookmark(bookmark).ok_or(UNAVAILABLE)?;
+            if stale {
+                return Err("The saved access to this workspace is out of date.".into());
+            }
+            let path = PathBuf::from(url.path().ok_or(UNAVAILABLE)?.to_string());
+            // SAFETY: This URL just resolved with security scope. Drop ends the
+            // access once when the pending or current native grant is released.
+            if !unsafe { url.startAccessingSecurityScopedResource() } {
+                return Err(UNAVAILABLE.into());
+            }
+            Ok(Self { url, path })
+        })
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for WorkspaceBookmarkAccess {
+    fn drop(&mut self) {
+        // SAFETY: Every instance owns one successful start on this URL.
+        unsafe { self.url.stopAccessingSecurityScopedResource() };
+    }
+}
+
 // A path alone cannot regain sandbox access after a relaunch. The bookmark
 // lives beside the preferences, so the shared preferences format is unchanged.
 // It is the only way back to the workspace, so it is replaced atomically.
@@ -185,11 +241,13 @@ pub(crate) fn save_workspace_bookmark(
     bookmark: &Path,
     workspace: Option<&Path>,
 ) -> Result<(), String> {
-    match workspace {
-        Some(workspace) => crate::file_export::export(
-            bookmark,
-            &encode_bookmark(&create_workspace_bookmark(workspace)?),
-        ),
+    let text = workspace.map(workspace_bookmark_text).transpose()?;
+    write_workspace_bookmark(bookmark, text.as_deref())
+}
+
+pub(crate) fn write_workspace_bookmark(bookmark: &Path, text: Option<&str>) -> Result<(), String> {
+    match text {
+        Some(text) => crate::file_export::export(bookmark, text),
         None => match fs::remove_file(bookmark) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.to_string()),
             _ => Ok(()),
@@ -201,24 +259,14 @@ pub(crate) fn save_workspace_bookmark(
 // the process, or None so the caller falls back to its saved path. Access is
 // never released, matching the sidecar presenters that depend on it.
 pub(crate) fn restore_workspace_bookmark(bookmark: &Path) -> Option<PathBuf> {
-    let data = decode_bookmark(&fs::read_to_string(bookmark).ok()?)?;
+    let text = fs::read_to_string(bookmark).ok()?;
     let (path, stale) = autoreleasepool(|_| {
-        let mut stale = Bool::NO;
-        // SAFETY: `stale` outlives the call, and resolving only reads the data.
-        let url = unsafe {
-            NSURL::URLByResolvingBookmarkData_options_relativeToURL_bookmarkDataIsStale_error(
-                &NSData::with_bytes(&data),
-                NSURLBookmarkResolutionOptions::WithSecurityScope,
-                None,
-                &mut stale,
-            )
-        }
-        .ok()?;
+        let (url, stale) = resolve_bookmark(&text)?;
         // SAFETY: the URL was just resolved and is not used by another thread.
         if !unsafe { url.startAccessingSecurityScopedResource() } {
             return None;
         }
-        Some((PathBuf::from(url.path()?.to_string()), stale.as_bool()))
+        Some((PathBuf::from(url.path()?.to_string()), stale))
     })?;
     if stale {
         // Access is already restored, and a failed refresh keeps the previous
