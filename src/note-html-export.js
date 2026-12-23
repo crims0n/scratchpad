@@ -53,7 +53,7 @@ body {
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   font-size: 1.05rem; line-height: 1.65; overflow-wrap: anywhere;
 }
-.markdown-preview { max-width: 960px; margin: 0 auto; padding: 24px; }
+.markdown-preview { max-width: 960px; margin: 0 auto; padding: 24px; overflow-x: auto; }
 h1, h2, h3, h4 {
   margin-top: 1.5em; margin-bottom: .5em; font-weight: 700;
   line-height: 1.35; letter-spacing: -.02em; color: var(--text-primary);
@@ -83,7 +83,10 @@ pre code { background: none; padding: 0; border-radius: 0; font-size: inherit; }
 .hljs-deletion, .hljs-meta { color: var(--syntax-danger); }
 hr { height: 1px; border: none; background: var(--preview-hr); margin: 1.5em 0; }
 table { border-collapse: collapse; width: 100%; margin-bottom: 1em; }
-th, td { border: 1px solid var(--border-color); padding: 8px 12px; text-align: left; }
+th, td {
+  border: 1px solid var(--border-color); padding: 6px 8px;
+  min-width: calc(10ch + 16px); overflow-wrap: anywhere; text-align: left;
+}
 th { background: var(--preview-quote-bg); font-weight: 600; }
 td[align="left"], th[align="left"] { text-align: left; }
 td[align="center"], th[align="center"] { text-align: center; }
@@ -98,12 +101,14 @@ img { max-width: 100%; border-radius: 6px; margin-bottom: 1em; }
     --syntax-muted: #475569; --syntax-string: #166534; --syntax-number: #92400e; --syntax-danger: #9f1239;
   }
   body { background: white; color: black; font-size: 11pt; }
-  .markdown-preview { max-width: none; padding: 0; }
+  .markdown-preview { max-width: none; padding: 0; overflow: visible; }
   h1, h2, h3, h4, h5, h6 { color: black; break-after: avoid; }
   pre { white-space: pre-wrap; overflow-wrap: anywhere; }
   pre, code { font-size: 9pt; }
   blockquote { color: #333; }
-  table { table-layout: fixed; }
+  th, td { padding: 4px 6px; min-width: calc(10ch + 12px); }
+  /* Very wide tables need to fit on paper. Let auto layout share the space. */
+  tr:has(> :nth-child(7)) > :is(th, td) { min-width: 0; }
   thead { display: table-header-group; }
   tr, img { break-inside: avoid; }
   img { max-height: 240mm; object-fit: contain; }

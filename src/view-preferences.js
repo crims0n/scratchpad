@@ -16,6 +16,7 @@ export const MAX_NOTE_PREVIEW_LINES = 10;
 
 export const DEFAULT_SYNTAX_HIGHLIGHTING = true;
 export const DEFAULT_EDITOR_LINE_NUMBERS = false;
+export const DEFAULT_EDITOR_WORD_WRAP = true;
 
 function normalizeSteppedValue(value, fallback, minimum, maximum) {
   const numericValue = Number(value);
@@ -59,14 +60,20 @@ export function stepNotePreviewLines(value, direction) {
   return normalizeNotePreviewLines(normalizeNotePreviewLines(value) + direction);
 }
 
-export function normalizeSyntaxHighlighting(value) {
+function normalizeToggle(value, fallback) {
   if (value === true || value === "true" || value === "1") return true;
   if (value === false || value === "false" || value === "0") return false;
-  return DEFAULT_SYNTAX_HIGHLIGHTING;
+  return fallback;
+}
+
+export function normalizeSyntaxHighlighting(value) {
+  return normalizeToggle(value, DEFAULT_SYNTAX_HIGHLIGHTING);
 }
 
 export function normalizeEditorLineNumbers(value) {
-  if (value === true || value === "true" || value === "1") return true;
-  if (value === false || value === "false" || value === "0") return false;
-  return DEFAULT_EDITOR_LINE_NUMBERS;
+  return normalizeToggle(value, DEFAULT_EDITOR_LINE_NUMBERS);
+}
+
+export function normalizeEditorWordWrap(value) {
+  return normalizeToggle(value, DEFAULT_EDITOR_WORD_WRAP);
 }

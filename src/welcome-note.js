@@ -58,7 +58,7 @@ Scratchpad is a local-first place for notes, snippets, and Markdown. No account 
 - Choose a built-in theme from the bottom of the sidebar, or import your own.
 - Open the Scratchpad menu to adjust sidebar previews, editor zoom, line spacing, syntax highlighting, and optional line numbers. Editor colors follow detected MD, JSON, XML, YAML, CSV, and SPL formats; TXT stays plain.
 - The Scratchpad menu also imports text files, exports Markdown or standalone HTML, copies Markdown or rendered HTML, and opens portable workspace files. **Export HTML file** saves one note with preview formatting and embedded styles for offline reading; in split view, it exports the active pane.
-- Choose **Print Note…** in the Scratchpad menu, or press **Cmd/Ctrl+P**, to print the active note with Markdown formatting and a paper-friendly light palette. In split view, it prints the active pane. Cancel leaves the note unchanged.
+- Choose **Print / Save as PDF…** in the Scratchpad menu, or press **Cmd/Ctrl+P**, to open the system print dialog. It uses the active note, Markdown formatting, and a paper-friendly light palette. Choose a printer or an available PDF destination.
 
 ## Check for updates (optional)
 - Scratchpad follows one release stream. Existing beta installations can discover published stable releases through the same update check; review the release's upgrade instructions before replacing the app.
