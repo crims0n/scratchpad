@@ -50,11 +50,12 @@ installed executable. For AppImage installations, the dialog uses the outer
 Moving or reinstalling Scratchpad at a different location requires updating
 the command.
 
-After upgrading from v1.1.0, restart Scratchpad and enable agent access before
-reconnecting your client. Scratchpad creates the new credential automatically.
-Keep the existing command and `--mcp-stdio` argument if the installation path
-is the same. If your client launches a separate copy of Scratchpad, update
-that copy or point the client at the updated installation.
+After upgrading to v1.2.0, open Scratchpad and enable agent access before
+reconnecting your client. Keep the existing command and `--mcp-stdio` argument
+if the installation path is the same. If your client launches a separate copy
+of Scratchpad, update that copy or point the client at the updated installation.
+To use the Mac App Store build, copy its executable path from **MCP Configuration**
+in that edition. It can access the collection open in that edition.
 
 The client launches a background instance of the same binary. This instance
 does not open a window, load note storage, or automatically enable access. It

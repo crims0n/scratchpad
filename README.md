@@ -34,9 +34,10 @@ See [release notes](RELEASE_NOTES.md) for highlights and limitations. Existing b
 ## First steps
 
 1. Create a note with **Cmd/Ctrl+N** and start typing. Changes save automatically after a short pause; check the status bar for **Saved** or **Save failed**.
-2. Use **Edit**, **Split**, and **Preview** for one note's source and rendered Markdown. **Cmd/Ctrl+\\** opens a second note beside it; **Compare** highlights their source differences.
-3. Keep using **Local notes**, or choose **Scratchpad menu → Open or create workspace…** for a separate collection in a portable SQLite file. Switching collections does not merge them.
-4. Choose **Back Up Collection…** to protect the current collection, including trash. Copy important backups outside the app data directory. Use **Help & reference** in the menu, **Cmd/Ctrl+/**, or **F1** for the guide and reference.
+2. Press **Cmd/Ctrl+K** to find a note by title, folder, or format. Press **Enter** to open it or **Cmd/Ctrl+Enter** to open it beside your current note.
+3. Use **Edit**, **Split**, and **Preview** for one note's source and rendered Markdown. With two notes open, **Compare** highlights their source differences.
+4. Keep using **Local notes**, or choose **Scratchpad menu → Open or create workspace…** for a separate collection in a portable SQLite file. Use **Recent Workspaces** to return to a workspace you opened before.
+5. Choose **Back Up Collection…** to protect the current collection, including trash. Copy important backups outside the app data directory. Use **Help & reference** in the menu, **Cmd/Ctrl+/**, or **F1** for the guide and reference.
 
 The [documentation index](docs/README.md) links the user, contributor, architecture, and release guides.
 
@@ -54,16 +55,18 @@ The [documentation index](docs/README.md) links the user, contributor, architect
 - Pair completion, selection wrapping, and smart URL or spreadsheet paste
 - Right-click Markdown starter templates for tables, task lists, code blocks, and links
 - Two-note side-by-side editing with drag-to-split and live source comparison
+- Keyboard-first Quick Switcher for opening notes in the active pane or side by side
 - Top-level pinned notes, collapsible sidebar folders with drag-and-drop organization, note duplication, search, configurable note previews, manual ordering, and distraction-free Focus Mode
 - Find and replace with case-sensitive, exact-match, and regular-expression modes, live highlighting, and results across one or every scratchpad
 - Sidebar format badges for detected TXT, MD, JSON, XML, YAML, CSV, and SPL content, refreshed after edits
 - Native text-file import (UTF-8, up to 32 MB per file) and Markdown/standalone HTML export
 - Formatted, note-only printing and saving to PDF through the system print dialog (Cmd/Ctrl+P)
 - Copy as Markdown or sanitized rendered HTML
-- Optional portable workspace files that reopen automatically
+- Optional portable workspace files that reopen automatically, with up to five recent workspaces in the menu
+- Collection export to separate Markdown files that preserve the folder layout
 - Recoverable note deletion with persistent trash, Restore actions, and user-confirmed Empty Trash
 - Built-in and importable color themes with contrast-aware sidebar and active-note tones
-- Persistent editor zoom and adjustable editor line spacing
+- Persistent editor zoom, line spacing, and word wrap, with counts for the active note and selection
 - A sectioned Scratchpad menu, About panel, keyboard shortcut reference, and Markdown cheatsheet
 
 ## Storage and privacy
