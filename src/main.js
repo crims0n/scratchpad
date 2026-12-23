@@ -168,6 +168,10 @@ const printNoteBtn = document.getElementById("print-note-btn");
 const dbConnectBtn = document.getElementById("db-connect-btn");
 const dbDisconnectBtn = document.getElementById("db-disconnect-btn");
 const workspaceMenuValue = document.getElementById("workspace-menu-value");
+const recentWorkspaceSection = document.getElementById("recent-workspaces");
+const recentWorkspaceList = document.getElementById("recent-workspaces-list");
+const clearRecentWorkspacesBtn = document.getElementById("clear-recent-workspaces-btn");
+let recentWorkspacesRequest = 0;
 const mcpPermissionsSummary = document.getElementById("mcp-permissions-summary");
 const agentAccessToggleBtn = document.getElementById("agent-access-toggle-btn");
 const mcpPermissionInputs = [...document.querySelectorAll("[data-mcp-tool]")];
@@ -865,6 +869,8 @@ async function init() {
       showNotification("Workspace settings unreadable; using local notes");
     }
   }
+
+  await refreshRecentWorkspacesMenu();
 
   // A close or quit requested during startup keeps the UI locked while pending.
   while (activeCollectionTransition) await activeCollectionTransition.done;
@@ -2862,8 +2868,9 @@ function attachEventListeners() {
   document.getElementById("collection-restore-btn").addEventListener("click", () => collectionFileAction("Restore"));
   document.getElementById("collection-export-markdown-btn").addEventListener("click", () => collectionFileAction("Markdown export"));
   document.getElementById("local-clear-btn").addEventListener("click", clearLocalCollectionAction);
-  dbConnectBtn.addEventListener("click", connectDatabase);
+  dbConnectBtn.addEventListener("click", () => connectDatabase());
   dbDisconnectBtn.addEventListener("click", disconnectDatabase);
+  clearRecentWorkspacesBtn.addEventListener("click", clearRecentWorkspaces);
   agentAccessToggleBtn.addEventListener("click", (event) => {
     event.stopPropagation();
     toggleMcpAccess();
@@ -3525,6 +3532,62 @@ function updateDbUiState(isConnected) {
   refreshLocalRecoveryUi();
 }
 
+async function refreshRecentWorkspacesMenu() {
+  if (!window.__TAURI__) return;
+  const request = ++recentWorkspacesRequest;
+  let paths;
+  try {
+    paths = await invoke("list_recent_workspaces");
+  } catch (error) {
+    console.error("Could not load recent workspaces", error);
+    return;
+  }
+  if (request !== recentWorkspacesRequest) return;
+  const entries = (paths ?? []).map((path, index) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "dropdown-item dropdown-item-with-value recent-workspace-item";
+    button.title = path;
+    button.disabled = path === activeDbPath;
+
+    const name = document.createElement("span");
+    name.className = "recent-workspace-name";
+    name.textContent = path.split(/[/\\]/).pop();
+    const description = document.createElement("span");
+    description.id = `recent-workspace-path-${index}`;
+    description.textContent = path;
+    description.hidden = true;
+    button.setAttribute("aria-describedby", description.id);
+    button.append(name);
+    if (button.disabled) {
+      const current = document.createElement("span");
+      current.className = "dropdown-item-value";
+      current.textContent = "Current";
+      button.append(current);
+      button.setAttribute("aria-current", "true");
+    }
+    button.addEventListener("click", () => connectDatabase(path));
+    return [button, description];
+  });
+  recentWorkspaceList.replaceChildren(...entries.flat());
+  recentWorkspaceSection.hidden = !entries.length;
+}
+
+async function clearRecentWorkspaces() {
+  if (clearRecentWorkspacesBtn.disabled || isCollectionTransitionBusy()) return;
+  clearRecentWorkspacesBtn.disabled = true;
+  try {
+    await invoke("clear_recent_workspaces");
+    await refreshRecentWorkspacesMenu();
+    showNotification("Recent workspaces cleared");
+  } catch (error) {
+    showNotification(`Could not clear recent workspaces. ${error?.message || error}`);
+  } finally {
+    clearRecentWorkspacesBtn.disabled = false;
+    actionsBtn.focus();
+  }
+}
+
 async function switchMcpCollection(operation, action) {
   const transition = beginCollectionTransition("switch", action);
   if (!transition) return;
@@ -3549,10 +3612,14 @@ async function switchMcpCollection(operation, action) {
   }
 }
 
-function connectDatabase() { return switchMcpCollection(connectDatabaseImpl, "Connect"); }
+function connectDatabase(recentPath = null) {
+  return switchMcpCollection(() => connectDatabaseImpl(recentPath), "Connect").finally(() => {
+    if (recentPath !== null && !isCollectionTransitionBusy()) actionsBtn.focus();
+  });
+}
 function disconnectDatabase() { return switchMcpCollection(disconnectDatabaseImpl, "Disconnect"); }
 
-async function connectDatabaseImpl() {
+async function connectDatabaseImpl(recentPath) {
   if (!window.__TAURI__) {
     showNotification("Workspaces are only available in the desktop app");
     return;
@@ -3560,19 +3627,30 @@ async function connectDatabaseImpl() {
 
   const localSaved = await flushPendingSaves();
   if (!localSaved && !await confirmDiscardUnsavedChanges("open-workspace")) {
-    showNotification("Could not save local notes; workspace not opened");
+    showNotification("Could not save the current collection. Workspace opening cancelled.");
     return;
   }
 
   let path;
+  let connected = false;
   try {
-    path = await invoke("select_db_file");
+    path = recentPath === null ? await invoke("select_db_file")
+      : await invoke("select_recent_workspace", { recentPath });
+    if (!path) return false;
+    connected = await openSelectedWorkspace(path, recentPath);
+    return connected;
   } catch (err) {
     showNotification(err?.message || String(err));
-    return;
+    return false;
+  } finally {
+    if (path && !connected) {
+      await invoke("discard_workspace_selection").catch(error => console.error("Could not release workspace selection", error));
+    }
+    if (path || recentPath !== null) await refreshRecentWorkspacesMenu();
   }
-  if (!path) return;
+}
 
+async function openSelectedWorkspace(path, recentPath) {
   const localNotes = !localCollection.blocked() && notes.length > 0 ? notes.map((note) => ({ ...note })) : null;
   const localFolders = localCollection.blocked() ? [] : folders.map((folder) => ({ ...folder }));
 
@@ -3599,7 +3677,7 @@ async function connectDatabaseImpl() {
   } catch (err) {
     console.error("Failed to read SQLite database", err);
     showNotification(`Could not load workspace. ${err?.message || err}`);
-    return;
+    return false;
   }
 
   // Seeding deletes and rewrites the workspace's rows, so an unreadable
@@ -3621,12 +3699,18 @@ async function connectDatabaseImpl() {
       await invoke("save_workspace_db", { dbPath: path, notes: nextNotes, folders: nextFolders });
     } catch (err) {
       console.error("Failed to seed SQLite workspace", err);
-      showNotification("Could not initialize workspace; using local notes");
-      return;
+      showNotification("Could not initialize the selected workspace");
+      return false;
     }
   } else {
     nextFolders = [];
   }
+
+  // Commit native access before showing the new collection. A preference write
+  // may fail after access is committed, so it returns a separate warning.
+  const preferenceError = await invoke("set_last_workspace", { dbPath: path, recentPath });
+  if (preferenceError) console.error("Failed to remember workspace", preferenceError);
+  else prefs.remove(LEGACY_WORKSPACE_KEY);
 
   activeDbPath = path;
   resetWorkspaceSaveTracking();
@@ -3636,24 +3720,15 @@ async function connectDatabaseImpl() {
   trashNeedsSave = false;
   refreshTrashUi();
 
-  let preferenceSaved = true;
-  try {
-    await invoke("set_last_workspace", { dbPath: path });
-    prefs.remove(LEGACY_WORKSPACE_KEY);
-  } catch (err) {
-    preferenceSaved = false;
-    console.error("Failed to remember workspace", err);
-  }
-
   updateDbUiState(true);
   activeNoteId = notes[0]?.id ?? null;
   renderNoteList();
   loadActiveNote({ reloadSecondary: true });
   scheduleMcpSnapshotUpdate();
 
-  showNotification(preferenceSaved
-    ? "Workspace connected!"
-    : "Workspace connected, but could not be remembered");
+  showNotification(preferenceError
+    ? "Workspace connected, but could not be remembered"
+    : "Workspace connected!");
   return true;
 }
 
@@ -3663,6 +3738,14 @@ async function disconnectDatabaseImpl() {
   if (!workspaceSaved && !await confirmDiscardUnsavedChanges("return-local")) {
     showNotification("Could not save workspace; disconnect cancelled");
     return;
+  }
+
+  let preferenceError;
+  try {
+    if (window.__TAURI__) preferenceError = await invoke("set_last_workspace", { dbPath: null });
+  } catch (error) {
+    showNotification(`Could not disconnect workspace. ${error?.message || error}`);
+    return false;
   }
 
   activeDbPath = null;
@@ -3688,13 +3771,11 @@ async function disconnectDatabaseImpl() {
   scheduleMcpSnapshotUpdate();
   
   updateDbUiState(false);
-  try {
-    if (window.__TAURI__) {
-      await invoke("set_last_workspace", { dbPath: null });
-    }
+  await refreshRecentWorkspacesMenu();
+  if (!preferenceError) {
     showNotification("Workspace disconnected; using local notes");
-  } catch (err) {
-    console.error("Failed to forget workspace", err);
+  } else {
+    console.error("Failed to forget workspace", preferenceError);
     showNotification("Disconnected, but the workspace preference could not be cleared");
   }
   if (!initializedSaved) {

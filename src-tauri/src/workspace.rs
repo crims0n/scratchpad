@@ -100,10 +100,17 @@ fn remove_empty_created_file(path: &Path, file: &std::fs::File) {
 }
 
 #[derive(Default)]
+struct WorkspaceGrant {
+    can_create: Mutex<bool>,
+    #[cfg(all(feature = "appstore", target_os = "macos"))]
+    _bookmark: Option<crate::appstore_files::WorkspaceBookmarkAccess>,
+}
+
+#[derive(Default)]
 struct Grants {
     current: Option<PathBuf>,
     current_decided: bool,
-    paths: HashMap<PathBuf, Arc<Mutex<bool>>>,
+    paths: HashMap<PathBuf, Arc<WorkspaceGrant>>,
     // Export protection outlives a read/write grant, so a stale export dialog
     // cannot overwrite a workspace after a switch or disconnect.
     protected: HashSet<PathBuf>,
@@ -147,6 +154,29 @@ pub(crate) fn canonical_path(path: &Path) -> Result<PathBuf, String> {
 
 impl Workspaces {
     pub(crate) fn authorize(&self, path: &Path, allow_create: bool) -> Result<PathBuf, String> {
+        self.authorize_with_grant(path, allow_create, WorkspaceGrant::default())
+    }
+
+    #[cfg(all(feature = "appstore", target_os = "macos"))]
+    pub(crate) fn authorize_bookmark(&self, bookmark: &str) -> Result<PathBuf, String> {
+        let access = crate::appstore_files::WorkspaceBookmarkAccess::open(bookmark)?;
+        let path = access.path().to_path_buf();
+        self.authorize_with_grant(
+            &path,
+            false,
+            WorkspaceGrant {
+                _bookmark: Some(access),
+                ..WorkspaceGrant::default()
+            },
+        )
+    }
+
+    fn authorize_with_grant(
+        &self,
+        path: &Path,
+        allow_create: bool,
+        mut pending: WorkspaceGrant,
+    ) -> Result<PathBuf, String> {
         let path = canonical_path(path)?;
         if !allow_create && !path.is_file() {
             return Err("Workspace file is missing; open it again from the Scratchpad menu".into());
@@ -156,6 +186,7 @@ impl Workspaces {
             validate_existing_file(&path)
                 .map_err(|error| format!("Could not open workspace: {error}"))?;
         }
+        pending.can_create = Mutex::new(can_create);
         let mut grants = self.0.lock().map_err(|error| error.to_string())?;
         let current = grants.current.clone();
         grants
@@ -163,17 +194,24 @@ impl Workspaces {
             .retain(|path, _| Some(path) == current.as_ref());
         if can_create {
             // A fresh Save choice can reauthorize a deleted current workspace.
-            grants
-                .paths
-                .insert(path.clone(), Arc::new(Mutex::new(true)));
+            grants.paths.insert(path.clone(), Arc::new(pending));
         } else {
             grants
                 .paths
                 .entry(path.clone())
-                .or_insert_with(|| Arc::new(Mutex::new(false)));
+                .or_insert_with(|| Arc::new(pending));
         }
         grants.protected.insert(path.clone());
         Ok(path)
+    }
+
+    pub(crate) fn discard_pending(&self) -> Result<(), String> {
+        let mut grants = self.0.lock().map_err(|error| error.to_string())?;
+        let current = grants.current.clone();
+        grants
+            .paths
+            .retain(|path, _| Some(path) == current.as_ref());
+        Ok(())
     }
 
     /// Commit the UI's switch before persisting its preference. In particular,
@@ -241,7 +279,10 @@ impl Workspaces {
             )?;
         // Only opens of this same file serialize. Other workspace commands and
         // revocation never wait on SQLite while holding the grants mutex.
-        let mut can_create = creation.lock().map_err(|error| error.to_string())?;
+        let mut can_create = creation
+            .can_create
+            .lock()
+            .map_err(|error| error.to_string())?;
         let mut flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE;
         if *can_create {
             flags |= rusqlite::OpenFlags::SQLITE_OPEN_CREATE;

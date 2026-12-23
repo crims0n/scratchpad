@@ -953,6 +953,18 @@ body {
   flex-shrink: 0;
 }
 
+.recent-workspace-name {
+  max-width: 204px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.recent-workspace-item:disabled {
+  color: var(--text-secondary);
+  cursor: default;
+}
+
 .dropdown-item:hover {
   background-color: var(--bg-input);
 }

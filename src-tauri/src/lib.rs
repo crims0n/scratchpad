@@ -21,6 +21,7 @@ mod mcp;
 #[cfg(test)]
 mod native_ipc_tests;
 mod note_print;
+mod recent_workspaces;
 mod recovery;
 #[cfg(test)]
 mod test_support;
@@ -38,6 +39,7 @@ pub use mcp::run_mcp_stdio;
 use workspace::Workspaces;
 
 const PREFERENCES_FILE_NAME: &str = "scratchpad-preferences.json";
+static WORKSPACE_PREFERENCE_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[cfg(all(feature = "appstore", target_os = "macos"))]
 const WORKSPACE_BOOKMARK_FILE_NAME: &str = "workspace.bookmark";
 
@@ -50,6 +52,9 @@ const OPEN_ABOUT_EVENT: &str = "scratchpad-open-about";
 #[serde(rename_all = "camelCase")]
 struct AppPreferences {
     last_workspace: Option<String>,
+    // Missing in older preferences. An explicit empty list is a cleared history.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recent_workspaces: Option<Vec<recent_workspaces::RecentWorkspace>>,
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -114,6 +119,7 @@ fn load_workspace_preference_from(
                     path,
                     &AppPreferences {
                         last_workspace: None,
+                        ..AppPreferences::default()
                     },
                 )?;
                 return Err(WorkspacePreferenceError {
@@ -131,6 +137,7 @@ fn load_workspace_preference_from(
         path,
         &AppPreferences {
             last_workspace: migrated_path.clone(),
+            ..AppPreferences::default()
         },
     )?;
     Ok(migrated_path)
@@ -159,7 +166,8 @@ fn load_workspace_preference(
     } else {
         Ok(legacy_path)
     };
-    let saved = load_workspace_preference_from(&preferences_path(&app)?, legacy_path, |path| {
+    let preferences = preferences_path(&app)?;
+    let saved = load_workspace_preference_from(&preferences, legacy_path, |path| {
         rfd::MessageDialog::new()
             .set_parent(&window)
             .set_title("Reopen previous workspace?")
@@ -169,13 +177,21 @@ fn load_workspace_preference(
     })?;
     #[cfg(all(feature = "appstore", target_os = "macos"))]
     let saved = {
-        let bookmark = preferences_path(&app)?.with_file_name(WORKSPACE_BOOKMARK_FILE_NAME);
+        let bookmark = preferences.with_file_name(WORKSPACE_BOOKMARK_FILE_NAME);
         saved.map(|saved| {
             appstore_files::restore_workspace_bookmark(&bookmark)
                 .map_or(saved, |path| path.to_string_lossy().into_owned())
         })
     };
-    restore_workspace_access(&workspaces, saved)
+    let restored = restore_workspace_access(&workspaces, saved)?;
+    if let Some(path) = restored.as_deref() {
+        if let Err(error) =
+            persist_workspace_preference(&preferences, Some(Path::new(path)), None, true)
+        {
+            eprintln!("Could not initialize recent workspaces: {error}");
+        }
+    }
+    Ok(restored)
 }
 
 fn restore_workspace_access(
@@ -204,34 +220,64 @@ fn set_last_workspace(
     app: tauri::AppHandle,
     workspaces: tauri::State<'_, Workspaces>,
     db_path: Option<String>,
-) -> Result<(), String> {
+    recent_path: Option<String>,
+) -> Result<Option<String>, String> {
     remember_workspace(
-        &preferences_path(&app)?,
+        preferences_path(&app),
         &workspaces,
         db_path.as_deref().map(Path::new),
+        recent_path.as_deref(),
     )
 }
 
 fn remember_workspace(
-    preferences: &Path,
+    preferences: Result<PathBuf, String>,
     workspaces: &Workspaces,
     db_path: Option<&Path>,
+    recent_path: Option<&str>,
+) -> Result<Option<String>, String> {
+    // Report a preference failure separately from a rejected native switch.
+    let db_path = workspaces.set_current(db_path)?;
+    Ok(preferences
+        .and_then(|path| {
+            persist_workspace_preference(&path, db_path.as_deref(), recent_path, false)
+        })
+        .err())
+}
+
+fn persist_workspace_preference(
+    preferences: &Path,
+    db_path: Option<&Path>,
+    recent_path: Option<&str>,
+    initializing_history: bool,
 ) -> Result<(), String> {
-    let db_path = workspaces
-        .set_current(db_path)?
-        .map(|path| path.to_string_lossy().into_owned());
+    let _guard = WORKSPACE_PREFERENCE_WRITE
+        .lock()
+        .map_err(|error| error.to_string())?;
+    let mut settings = read_preferences(preferences)?.unwrap_or_default();
+    if initializing_history && settings.recent_workspaces.is_some() {
+        return Ok(());
+    }
+    let chosen = db_path
+        .map(recent_workspaces::RecentWorkspace::new)
+        .transpose()?;
+    settings.last_workspace = chosen.as_ref().map(|entry| entry.path.clone());
+    #[cfg(all(feature = "appstore", target_os = "macos"))]
+    let bookmark_text = chosen.as_ref().and_then(|entry| entry.bookmark.clone());
+    if let Some(chosen) = chosen {
+        recent_workspaces::record(
+            settings.recent_workspaces.get_or_insert_with(Vec::new),
+            chosen,
+            recent_path,
+        );
+    }
     #[cfg(all(feature = "appstore", target_os = "macos"))]
     {
-        remember_workspace_bookmark(preferences, db_path.as_deref())
+        remember_workspace_bookmark(preferences, &settings, bookmark_text.as_deref())
     }
     #[cfg(not(all(feature = "appstore", target_os = "macos")))]
     {
-        write_preferences(
-            preferences,
-            &AppPreferences {
-                last_workspace: db_path,
-            },
-        )
+        write_preferences(preferences, &settings)
     }
 }
 
@@ -240,7 +286,11 @@ fn remember_workspace(
 // directory nor the bookmark exists yet, so create the directory first, and
 // put the previous bookmark back if the preferences cannot follow it.
 #[cfg(all(feature = "appstore", target_os = "macos"))]
-fn remember_workspace_bookmark(preferences: &Path, db_path: Option<&str>) -> Result<(), String> {
+fn remember_workspace_bookmark(
+    preferences: &Path,
+    settings: &AppPreferences,
+    bookmark_text: Option<&str>,
+) -> Result<(), String> {
     let bookmark = preferences.with_file_name(WORKSPACE_BOOKMARK_FILE_NAME);
     if let Some(parent) = bookmark.parent() {
         fs::create_dir_all(parent)
@@ -251,19 +301,15 @@ fn remember_workspace_bookmark(preferences: &Path, db_path: Option<&str>) -> Res
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => return Err(format!("Could not read the workspace bookmark: {error}")),
     };
-    appstore_files::save_workspace_bookmark(&bookmark, db_path.map(Path::new))?;
-    write_preferences(
-        preferences,
-        &AppPreferences {
-            last_workspace: db_path.map(str::to_owned),
-        },
-    )
-    .inspect_err(|_| {
-        let _ = match &previous {
-            Some(previous) => file_export::export(&bookmark, previous),
-            None => fs::remove_file(&bookmark).map_err(|error| error.to_string()),
-        };
+    appstore_files::write_workspace_bookmark(&bookmark, bookmark_text)?;
+    write_preferences(preferences, settings).inspect_err(|_| {
+        let _ = appstore_files::write_workspace_bookmark(&bookmark, previous.as_deref());
     })
+}
+
+#[tauri::command]
+fn discard_workspace_selection(workspaces: tauri::State<'_, Workspaces>) -> Result<(), String> {
+    workspaces.discard_pending()
 }
 
 // Note struct representation matching frontend note
@@ -544,6 +590,14 @@ fn import_file_native(window: tauri::WebviewWindow) -> Result<Option<ImportedFil
     }
 }
 
+fn pick_existing_workspace(window: &tauri::WebviewWindow) -> Option<PathBuf> {
+    rfd::FileDialog::new()
+        .set_parent(window)
+        .set_title("Open Scratchpad Workspace")
+        .add_filter("Scratchpad Workspace", &workspace::WORKSPACE_EXTENSIONS)
+        .pick_file()
+}
+
 // Database commands
 #[tauri::command]
 fn select_db_file(
@@ -566,13 +620,9 @@ fn select_db_file(
         .show();
 
     let (file_path, allow_create) = match choice {
-        rfd::MessageDialogResult::Custom(action) if action == OPEN_EXISTING => (
-            rfd::FileDialog::new()
-                .set_title("Open Scratchpad Workspace")
-                .add_filter("Scratchpad Workspace", &workspace::WORKSPACE_EXTENSIONS)
-                .pick_file(),
-            false,
-        ),
+        rfd::MessageDialogResult::Custom(action) if action == OPEN_EXISTING => {
+            (pick_existing_workspace(&window), false)
+        }
         rfd::MessageDialogResult::Custom(action) if action == CREATE_NEW => (
             rfd::FileDialog::new()
                 .set_title("Create Scratchpad Workspace")
@@ -583,13 +633,7 @@ fn select_db_file(
         ),
         // These fallbacks preserve the intended behavior on any native backend
         // that reports standard results for custom-labeled buttons.
-        rfd::MessageDialogResult::Yes => (
-            rfd::FileDialog::new()
-                .set_title("Open Scratchpad Workspace")
-                .add_filter("Scratchpad Workspace", &workspace::WORKSPACE_EXTENSIONS)
-                .pick_file(),
-            false,
-        ),
+        rfd::MessageDialogResult::Yes => (pick_existing_workspace(&window), false),
         rfd::MessageDialogResult::No => (
             rfd::FileDialog::new()
                 .set_title("Create Scratchpad Workspace")
@@ -1052,6 +1096,10 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             updates::open_update_release,
             load_workspace_preference,
             set_last_workspace,
+            discard_workspace_selection,
+            recent_workspaces::list_recent_workspaces,
+            recent_workspaces::select_recent_workspace,
+            recent_workspaces::clear_recent_workspaces,
             save_file_native,
             save_html_file_native,
             note_print::open_note_print,
@@ -1288,6 +1336,7 @@ mod tests {
             &path,
             &AppPreferences {
                 last_workspace: Some("a long workspace path to be replaced".into()),
+                ..AppPreferences::default()
             },
         )
         .unwrap();
@@ -1409,6 +1458,7 @@ mod tests {
             &preferences,
             &AppPreferences {
                 last_workspace: Some(path.to_string_lossy().into_owned()),
+                ..AppPreferences::default()
             },
         )
         .unwrap();
@@ -1510,7 +1560,10 @@ mod tests {
             path
         };
         let first = workspace("first.db");
-        remember_workspace(&preferences, &workspaces, Some(&first)).unwrap();
+        assert_eq!(
+            remember_workspace(Ok(preferences.clone()), &workspaces, Some(&first), None).unwrap(),
+            None
+        );
         let saved = fs::read(&bookmark).unwrap();
         assert_eq!(
             read_preferences(&preferences)
@@ -1526,11 +1579,19 @@ mod tests {
         fs::create_dir(&preferences).unwrap();
         fs::write(preferences.join("occupied"), "").unwrap();
         let second = workspace("second.db");
-        assert!(remember_workspace(&preferences, &workspaces, Some(&second)).is_err());
+        assert!(
+            remember_workspace(Ok(preferences.clone()), &workspaces, Some(&second), None)
+                .unwrap()
+                .is_some()
+        );
         assert_eq!(fs::read(&bookmark).unwrap(), saved);
 
         fs::remove_file(&bookmark).unwrap();
-        assert!(remember_workspace(&preferences, &workspaces, Some(&second)).is_err());
+        assert!(
+            remember_workspace(Ok(preferences), &workspaces, Some(&second), None)
+                .unwrap()
+                .is_some()
+        );
         assert!(!bookmark.exists());
     }
 
@@ -1541,7 +1602,14 @@ mod tests {
         let path = workspaces.authorize(&path, true).unwrap();
         drop(workspaces.open(path.to_str().unwrap()).unwrap());
         workspaces.set_current(Some(&path)).unwrap();
-        assert!(remember_workspace(&path.join("not-a-directory.json"), &workspaces, None).is_err());
+        assert!(remember_workspace(
+            Ok(path.join("not-a-directory.json")),
+            &workspaces,
+            None,
+            None
+        )
+        .unwrap()
+        .is_some());
         assert!(workspaces.open(path.to_str().unwrap()).is_err());
         assert!(
             restore_workspace_access(&workspaces, Some(path.to_string_lossy().into_owned()))
@@ -1686,6 +1754,7 @@ mod tests {
             &path,
             &AppPreferences {
                 last_workspace: None,
+                ..AppPreferences::default()
             },
         )
         .expect("disconnect should be persisted");
