@@ -1621,7 +1621,10 @@ button.view-setting-value:hover {
 .markdown-preview th,
 .markdown-preview td {
   border: 1px solid var(--border-color);
-  padding: 8px 12px;
+  padding: 6px 8px;
+  /* Keep room for short dates and IDs, with horizontal scrolling in narrow panes. */
+  min-width: calc(10ch + 16px);
+  overflow-wrap: anywhere;
   text-align: left;
 }
 
@@ -1696,13 +1699,15 @@ button.view-setting-value:hover {
    ---------------------------------------------------- */
 
 .statusbar {
-  height: var(--statusbar-height);
+  min-height: var(--statusbar-height);
   background-color: var(--statusbar-bg);
   border-top: 1px solid var(--border-color);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 16px;
+  flex-wrap: wrap;
+  column-gap: 12px;
+  padding: 2px 16px;
   font-size: 0.75rem;
   color: var(--text-secondary);
   flex-shrink: 0;
@@ -1713,6 +1718,16 @@ button.view-setting-value:hover {
 .statusbar-right {
   display: flex;
   align-items: center;
+  min-width: 0;
+  max-width: 100%;
+}
+
+#word-char-count,
+.selection-count-text,
+.note-format-status-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .cursor-position-text {
@@ -1721,6 +1736,7 @@ button.view-setting-value:hover {
   border-left: 1px solid var(--border-color);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .note-format-status-text {
@@ -1739,7 +1755,6 @@ button.view-setting-value:hover {
   color: var(--text-secondary);
   border-right: 1px solid var(--border-color);
   padding-right: 12px;
-  display: none;
   font-weight: 400;
 }
 
@@ -1748,6 +1763,8 @@ button.view-setting-value:hover {
   display: flex;
   align-items: center;
   gap: 4px;
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 #mcp-status {

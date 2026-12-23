@@ -55,6 +55,10 @@ test("bad folders keep valid notes read-only, reject MCP mutations, and isolate 
   assert.deepEqual(app.sidebarTitles(), ["Kept note"]);
   assert.equal(getAppElement("editor").readOnly, true);
   assert.equal(document.querySelector(".note-item-delete").disabled, true);
+  document.querySelector(".note-item").dispatchEvent(new window.MouseEvent("contextmenu", { bubbles: true }));
+  assert.equal(document.getElementById("ctx-duplicate-note").disabled, true);
+  app.click("ctx-duplicate-note");
+  assert.deepEqual(app.read("scratchpad_notes"), [note]);
   await app.type("Must not overwrite");
   document.dispatchEvent(new app.dom.window.KeyboardEvent("keydown", { key: "ArrowUp", altKey: true, bubbles: true }));
   app.click("agent-access-toggle-btn");
@@ -384,7 +388,7 @@ test("disconnecting to quarantined empty notes clears previews, backdrops, and c
       for (const id of ["editor", "secondary-editor", "note-title", "secondary-note-title"]) {
         assert.equal(getAppElement(id).value, "", id);
       }
-      assert.equal(document.getElementById("word-char-count").textContent, "0 words • 0 characters");
+      assert.equal(document.getElementById("word-char-count").textContent, "0 words • 0 characters • 0 lines");
       assert.equal(document.getElementById("find-count").textContent, "0 of 0");
       assert.equal(document.getElementById("compare-notes-btn").getAttribute("aria-pressed"), "false");
     };

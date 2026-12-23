@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import assert from "node:assert/strict";
 import test from "node:test";
-import { bootApp, getAppElement } from "./helpers/app-harness.js";
+import { bootApp, getAppElement, waitForAppCondition } from "./helpers/app-harness.js";
 
 test("editor edits clamp a backward selection to the resulting document", async () => {
   await bootApp({ instance: "edit-selection-bounds" });
@@ -129,7 +129,7 @@ test("context Cut and Paste use undoable transactions and cannot cross a note sw
   assert.equal(document.activeElement, editor.contentDOM);
 });
 
-test("the status bar reads the caret's line from the editor and refreshes counts only when text changes", async () => {
+test("the status bar counts source lines and the active selection", async () => {
   const app = await bootApp({ instance: 40, storage: { scratchpad_notes: [
     { id: "s", title: "S", content: "one two\nthree four five\nsix", updatedAt: 1, isTitleLocked: true }
   ] } });
@@ -138,13 +138,36 @@ test("the status bar reads the caret's line from the editor and refreshes counts
   editor.setSelectionRange(14, 14);
   editor.dispatchEvent(new Event("keyup"));
   assert.equal(document.getElementById("cursor-position").textContent, "Ln 2, Col 7");
-  assert.match(document.getElementById("word-char-count").textContent, /^6 words • 27 characters/);
+  assert.equal(document.getElementById("word-char-count").textContent, "6 words • 27 characters • 3 lines");
   editor.setSelectionRange(8, 23, "backward");
   editor.dispatchEvent(new Event("select"));
   assert.equal(document.getElementById("cursor-position").textContent, "Ln 2, Col 1");
-  assert.match(document.getElementById("selection-count").textContent, /^3 words • 15 characters selected/);
+  assert.equal(document.getElementById("selection-count").textContent, "3 words • 15 characters selected");
   editor.applyEdit({ value: "only\ntwo words", selectionStart: 14, selectionEnd: 14 });
   editor.dispatchEvent(new Event("keyup"));
-  assert.match(document.getElementById("word-char-count").textContent, /^3 words • 14 characters/);
+  assert.equal(document.getElementById("word-char-count").textContent, "3 words • 14 characters • 2 lines");
   assert.equal(document.getElementById("cursor-position").textContent, "Ln 2, Col 10");
+  assert.equal(document.getElementById("selection-count").hidden, true);
+});
+
+test("incremental word totals follow disjoint edits, whitespace boundaries, and undo", async () => {
+  const app = await bootApp({ instance: 41, storage: { scratchpad_notes: [
+    { id: "s", title: "S", content: "one two\nthree\u00a0four\n", updatedAt: 1, isTitleLocked: true }
+  ] } });
+  const editor = getAppElement("editor");
+  const stats = document.getElementById("word-char-count");
+  assert.equal(stats.textContent, "4 words • 19 characters • 3 lines");
+  editor.view.dispatch({ changes: [{ from: 3, to: 4 }, { from: 7, to: 8, insert: "\n\n" }, { from: 13, to: 14 }] });
+  assert.equal(editor.value, "onetwo\n\nthreefour\n");
+  assert.equal(stats.textContent, "2 words • 18 characters • 4 lines");
+  editor.view.dispatch({ changes: [{ from: 0, insert: "\tx " }, { from: 11, insert: "\u2028" }] });
+  assert.equal(stats.textContent, "4 words • 22 characters • 4 lines");
+  assert.ok(editor.undo());
+  assert.ok(editor.undo() || editor.value === "one two\nthree\u00a0four\n");
+  assert.equal(stats.textContent, "4 words • 19 characters • 3 lines");
+  editor.view.dispatch({ changes: { from: 0, to: editor.view.state.doc.length } });
+  assert.equal(stats.textContent, "0 words • 0 characters • 1 line");
+  await waitForAppCondition(() => app.read("scratchpad_notes")[0].content === "");
+  app.dom.window.dispatchEvent(new app.dom.window.Event("pagehide"));
+  app.dom.window.close();
 });

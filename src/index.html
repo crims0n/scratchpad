@@ -159,7 +159,7 @@
                 <button class="dropdown-item" id="import-btn">Import text file</button>
                 <button class="dropdown-item" id="export-btn">Export Markdown file</button>
                 <button class="dropdown-item" id="export-html-btn" title="Save the selected note as a standalone HTML document, with Markdown formatting and embedded styles. In split view, exports the active pane.">Export HTML file</button>
-                <button class="dropdown-item" id="print-note-btn" title="Print the selected note with Markdown formatting, using the system print dialog. In split view, prints the active pane (Cmd+P)." aria-keyshortcuts="Control+P Meta+P">Print Note…</button>
+                <button class="dropdown-item" id="print-note-btn" title="Print the active note or choose a PDF destination in the system print dialog." aria-keyshortcuts="Control+P Meta+P">Print / Save as PDF…</button>
               </div>
               <div class="dropdown-divider"></div>
               <div class="dropdown-section" id="appearance-menu-section">
@@ -200,6 +200,10 @@
                   <div class="view-setting-row">
                     <span class="view-setting-label">Line numbers</span>
                     <button class="view-setting-toggle" id="line-numbers-toggle" type="button" aria-label="Toggle editor line numbers" aria-pressed="false">Off</button>
+                  </div>
+                  <div class="view-setting-row">
+                    <span class="view-setting-label">Word wrap</span>
+                    <button class="view-setting-toggle" id="word-wrap-toggle" type="button" aria-label="Toggle word wrap in both editors" aria-pressed="true">On</button>
                   </div>
                 </div>
               </div>
@@ -368,12 +372,12 @@
       <!-- Status Bar -->
       <footer class="statusbar">
         <div class="statusbar-left">
-          <span id="word-char-count">0 words • 0 characters</span>
+          <span id="word-char-count" title="0 words • 0 characters • 0 lines">0 words • 0 characters • 0 lines</span>
           <span id="cursor-position" class="cursor-position-text">Ln 1, Col 1</span>
           <span id="note-format-status" class="note-format-status-text" hidden></span>
         </div>
         <div class="statusbar-right">
-          <span id="selection-count" class="selection-count-text"></span>
+          <span id="selection-count" class="selection-count-text" hidden></span>
           <span id="mcp-status" role="status" aria-live="polite" title="MCP agent access is enabled and listening for connections" hidden>MCP listening</span>
           <span id="save-status" role="status" aria-live="polite">Saved</span>
           <button id="trash-btn" class="trash-status-btn" type="button" aria-label="Trash" title="Trash — click to restore, right-click to empty" aria-haspopup="dialog">
@@ -502,6 +506,7 @@
     <button class="context-menu-item start-hidden" id="ctx-pin-note" role="menuitem">
       <span>Pin to Top</span>
     </button>
+    <button class="context-menu-item start-hidden" id="ctx-duplicate-note" type="button" role="menuitem">Duplicate Note</button>
     <button class="context-menu-item start-hidden" id="ctx-move-up" role="menuitem">
       <span>Move Up</span>
       <span class="shortcut-hint">Alt+↑</span>
@@ -690,6 +695,7 @@
             <h4 class="shortcuts-heading">Start writing</h4>
             <p class="shortcuts-note">Create a note with <strong>Cmd/Ctrl+N</strong> or the sidebar’s new-note button. Changes save automatically after a short pause; check the status bar for <strong>Saved</strong> or <strong>Save failed</strong>.</p>
             <p class="shortcuts-note"><strong>Edit</strong>, <strong>Split</strong>, and <strong>Preview</strong> show one note’s source and rendered Markdown. Split is two views of the same note. <strong>Cmd/Ctrl+\</strong> opens a second note alongside it; <strong>Compare</strong> highlights differences between the two notes. Syntax highlighting and optional line numbers are under <strong>Scratchpad menu → Appearance</strong>.</p>
+            <p class="shortcuts-note">Use <strong>Scratchpad menu → Appearance → Word wrap</strong> to switch both editors between wrapped lines and horizontal scrolling. Wrap starts on and the setting is remembered. The status bar shows the active note’s word, character, and source line counts and the active selection’s word and character counts.</p>
             <p class="shortcuts-note">Use <strong>Tab / Shift+Tab</strong> to switch Help topics and <strong>Escape</strong> to close Help and return to the control that opened it. The welcome note is an editable first-run guide; editing or deleting it does not remove Help.</p>
           </div>
           <div class="shortcuts-section">
@@ -712,6 +718,7 @@
           <div class="shortcuts-section">
             <h4 class="shortcuts-heading">Organize and recover deleted notes</h4>
             <p class="shortcuts-note">Double-click the empty space below the scratchpad list to create a new scratchpad. Use the folder button in the sidebar to create collapsible folders. Pinned notes stay at the very top as ordinary notes, while unpinned notes without a folder remain below the folders. Drag notes onto folders to move them, or right-click a folder to add a note, rename, reorder, or safely remove it. Deleting a folder from the sidebar returns its notes to the top level.</p>
+            <p class="shortcuts-note">Right-click a sidebar note and choose <strong>Duplicate Note</strong> to open a <strong>(Copy)</strong> directly below it, keeping the same text, folder, and pin status.</p>
             <p class="shortcuts-note">Sidebar badges detect <strong>TXT, MD, JSON, XML, YAML, CSV, and SPL</strong> from each note’s current content and refresh after a pause in editing. Detection is conservative: empty or uncertain content shows TXT, and ordinary bullet lists show MD. Detected formats guide syntax coloring and editing assistance; they do not validate a file or choose an export format. Structured snippets such as JSON and SPL preserve literal punctuation instead of applying Markdown shortcuts.</p>
             <p class="shortcuts-note">Right-click a note and choose <strong>Delete Note</strong> to move it to trash. Click the <strong>trash icon at the bottom right</strong> and choose <strong>Restore</strong> to recover it. Restored notes return to their original folder, or the top level if it no longer exists. Right-click the trash icon (or focus it and press Shift+F10), choose <strong>Empty Trash…</strong>, and confirm to permanently remove the selected trash entries. Independent backups and recovery archives are retained. Each local collection or workspace has its own trash, which survives restarts and never expires automatically.</p>
           </div>
@@ -722,7 +729,8 @@
           <div class="shortcuts-section">
             <h4 class="shortcuts-heading">Export and print one note</h4>
             <p class="shortcuts-note"><strong>Scratchpad menu → Note → Export HTML file</strong> saves the selected note with Markdown formatting, preview colours, and embedded styles for offline reading. In split view, it exports the active pane, including your latest edits. Search highlights and app controls are excluded; the same Preview restrictions block scripts and internet/local-file images. HTML exports contain unencrypted note content and are for sharing, not collection backups.</p>
-            <p class="shortcuts-note"><strong>Print Note…</strong> opens a note-only desktop preview and system print dialog for the selected note, including current edits. In split view, it prints the active pane. Output uses a paper-friendly light palette and excludes app controls, other notes, search highlights, and the preview toolbar, with the same Preview image restrictions. Choose paper, margins, page ranges, and any available print-to-PDF destination in the system dialog; Cancel changes nothing. Use <strong>Print…</strong> to retry, then <strong>Close</strong> the preview before preparing another note; its snapshot is held only in memory. Scratchpad cannot tell whether paper was actually printed.</p>
+            <p class="shortcuts-note">In Preview and standalone HTML exports, scroll wide Markdown tables horizontally to read compact dates and IDs together.</p>
+            <p class="shortcuts-note"><strong>Print / Save as PDF…</strong> opens a note-only desktop preview and system print dialog for the selected note, including current edits. In split view, it prints the active pane. Output uses a paper-friendly light palette and excludes app controls, other notes, search highlights, and the preview toolbar, with the same Preview image restrictions. Choose paper, margins, page ranges, or a PDF destination if your system offers one. Cancel leaves your notes unchanged. Use <strong>Print…</strong> to retry, then <strong>Close</strong> the preview before preparing another note. Its snapshot is held only in memory. Scratchpad cannot tell whether paper was actually printed.</p>
           </div>
           <div class="shortcuts-section">
             <h4 class="shortcuts-heading">Privacy and updates</h4>
@@ -736,7 +744,7 @@
           <div class="shortcuts-section">
             <h4 class="shortcuts-heading">Notes and views</h4>
             <div class="shortcut-row">
-              <span class="shortcut-desc">Print Active Note</span>
+              <span class="shortcut-desc">Print / Save as PDF…</span>
               <div class="shortcut-keys"><kbd>Cmd</kbd><span class="key-plus">+</span><kbd>P</kbd></div>
             </div>
             <div class="shortcut-row">

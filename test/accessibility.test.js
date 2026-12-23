@@ -41,8 +41,10 @@ test("help and reference documents current Markdown editing behavior", () => {
   assert.match(shortcuts, /F1/);
   assert.match(shortcuts, /Open Quick Switcher/);
   assert.match(guide, /A collection is your notes, folders, and trash/);
-  assert.match(guide, /Print Note.*system print dialog.*paper-friendly light palette/);
-  assert.match(shortcuts, /Print Active Note/);
+  assert.match(guide, /Print \/ Save as PDF….*system print dialog.*paper-friendly light palette.*PDF destination/);
+  assert.match(shortcuts, /Print \/ Save as PDF…/);
+  assert.match(guide, /Appearance → Word wrap/);
+  assert.match(guide, /Duplicate Note.*directly below/);
   assert.match(guide, /Open or create workspace….*Return to local notes.*does not merge collections/);
   assert.match(guide, /Clear Local Collection.*exact word DELETE.*verified safety backup/);
   assert.match(guide, /Deleting a folder from the sidebar returns its notes to the top level/);

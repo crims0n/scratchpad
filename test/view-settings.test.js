@@ -39,7 +39,7 @@ test("editor and sidebar view settings are adjustable and persistent", async () 
   assert.equal(document.getElementById("import-btn").textContent, "Import text file");
   assert.equal(document.getElementById("export-btn").textContent, "Export Markdown file");
   assert.equal(document.getElementById("export-html-btn").textContent, "Export HTML file");
-  assert.equal(document.getElementById("print-note-btn").textContent, "Print Note…");
+  assert.equal(document.getElementById("print-note-btn").textContent, "Print / Save as PDF…");
   assert.equal(document.getElementById("db-connect-btn").textContent, "Open or create workspace…");
   assert.equal(document.getElementById("mcp-permissions-summary").textContent, "Off");
   assert.equal(document.getElementById("agent-access-toggle-btn").textContent, "Off");
@@ -53,7 +53,7 @@ test("editor and sidebar view settings are adjustable and persistent", async () 
   });
   assert.deepEqual(
     [...document.querySelectorAll("#view-settings .view-setting-label")].map(label => label.textContent),
-    ["Sidebar preview lines", "Editor zoom", "Line spacing", "Syntax highlighting", "Line numbers"]
+    ["Sidebar preview lines", "Editor zoom", "Line spacing", "Syntax highlighting", "Line numbers", "Word wrap"]
   );
   assert.equal(root.style.getPropertyValue("zoom"), "", "the application UI is not scaled");
   assert.match(styles, /\.note-editor \.cm-editor\s*\{[^}]*font-size:\s*var\(--editor-font-size\)/s);

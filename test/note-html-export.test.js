@@ -42,6 +42,8 @@ test("HTML is a standalone styled document with preview formatting and real synt
   assert.match(doc.querySelector("style").textContent, /li\.task-list-item/);
   assert.match(doc.querySelector("style").textContent, /\.hljs-keyword/);
   assert.match(doc.querySelector("style").textContent, /@media print/);
+  assert.match(doc.querySelector("style").textContent, /th, td\s*\{[^}]*min-width: calc\(10ch \+ 16px\); overflow-wrap: anywhere/);
+  assert.doesNotMatch(doc.querySelector("style").textContent, /table-layout:\s*fixed/);
   assert.match(doc.querySelector("style").textContent, /--preview-code-bg: #f1f5f9/);
   assert.match(doc.querySelector("style").textContent, /thead \{ display: table-header-group/);
   assert.match(doc.querySelector("style").textContent, /white-space: pre-wrap/);

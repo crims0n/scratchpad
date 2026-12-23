@@ -28,7 +28,6 @@ import { createCssColorResolver, createOpaqueColorParser, isColorDark } from "./
 import { PRESET_THEMES } from "./preset-themes.js";
 import { compareNoteText, emptyNoteComparison } from "./note-compare.js";
 import { findTextMatches, MAX_FIND_MATCHES, replaceFindMatches } from "./find.js";
-import { getCursorPosition } from "./editor-position.js";
 import { handleEditorTab } from "./editor-indent.js";
 import { handleMarkdownAutocomplete } from "./editor-autocomplete.js";
 import { handleEditorSmartKeydown, handleMarkdownPaste } from "./editor-smart.js";
@@ -63,6 +62,7 @@ import {
 import {
   DEFAULT_EDITOR_LINE_SPACING,
   DEFAULT_EDITOR_LINE_NUMBERS,
+  DEFAULT_EDITOR_WORD_WRAP,
   DEFAULT_EDITOR_ZOOM,
   DEFAULT_NOTE_PREVIEW_LINES,
   DEFAULT_SYNTAX_HIGHLIGHTING,
@@ -74,6 +74,7 @@ import {
   MIN_NOTE_PREVIEW_LINES,
   normalizeEditorLineSpacing,
   normalizeEditorLineNumbers,
+  normalizeEditorWordWrap,
   normalizeEditorZoom,
   normalizeNotePreviewLines,
   normalizeSyntaxHighlighting,
@@ -192,6 +193,7 @@ const previewLinesValue = document.getElementById("preview-lines-value");
 const previewLinesIncreaseBtn = document.getElementById("preview-lines-increase-btn");
 const syntaxHighlightingToggle = document.getElementById("syntax-highlighting-toggle");
 const lineNumbersToggle = document.getElementById("line-numbers-toggle");
+const wordWrapToggle = document.getElementById("word-wrap-toggle");
 
 const panesContainer = document.getElementById("panes-container");
 const primaryPaneWrapper = document.getElementById("primary-pane-wrapper");
@@ -241,6 +243,7 @@ const ctxFindBtn = document.getElementById("ctx-find");
 const ctxOpenSideBtn = document.getElementById("ctx-open-side");
 const ctxSidebarDivider = document.getElementById("ctx-sidebar-divider");
 const ctxPinBtn = document.getElementById("ctx-pin-note");
+const ctxDuplicateNoteBtn = document.getElementById("ctx-duplicate-note");
 const ctxMoveUpBtn = document.getElementById("ctx-move-up");
 const ctxMoveDownBtn = document.getElementById("ctx-move-down");
 const ctxMoveFolderGroup = document.getElementById("ctx-move-folder-group");
@@ -397,6 +400,7 @@ let editorLineSpacing = DEFAULT_EDITOR_LINE_SPACING;
 let notePreviewLines = DEFAULT_NOTE_PREVIEW_LINES;
 let syntaxHighlightingEnabled = DEFAULT_SYNTAX_HIGHLIGHTING;
 let editorLineNumbersEnabled = DEFAULT_EDITOR_LINE_NUMBERS;
+let editorWordWrapEnabled = DEFAULT_EDITOR_WORD_WRAP;
 let previewHighlightsRendered = false;
 let isMcpEnabled = false;
 let mcpAccessGeneration = 0;
@@ -476,7 +480,7 @@ const mcpWriter = createMcpWriter({
       if (activeNoteId === note.id) {
         if (operation === "rename_note") noteTitleInput.value = note.title;
         updateMarkdownPreview();
-        updateWordCharCount();
+        updateActiveNoteStats();
         primaryEditorRenderScheduler.schedule();
       }
       if (secondaryNoteId === note.id) {
@@ -941,10 +945,24 @@ function createNote(title = "Untitled Scratchpad", content = "", folderId = unde
     ? (isNotePinned(activeNote) ? null : validFolderId(activeNote?.folderId, folders))
     : validFolderId(folderId, folders);
   const newNote = createNoteRecord(title, content, destinationFolderId);
-  
   notes = insertNoteBelowPinned(notes, newNote);
+  return activateNewNote(newNote);
+}
+
+function duplicateNote(noteId) {
+  if (isCollectionMutationBlocked()) return;
+  const index = notes.findIndex(note => note.id === noteId);
+  if (index === -1) return;
+  const source = notes[index];
+  const copy = createNoteRecord(`${source.title} (Copy)`, source.content, validFolderId(source.folderId, folders));
+  copy.isPinned = isNotePinned(source);
+  notes.splice(index + 1, 0, copy);
+  return activateNewNote(copy);
+}
+
+function activateNewNote(newNote) {
   activeNoteId = newNote.id;
-  const destinationSectionId = destinationFolderId || UNFILED_SECTION_ID;
+  const destinationSectionId = noteSectionId(newNote, folders);
   if (collapsedFolderIds.delete(destinationSectionId)) persistCollapsedFolders();
   searchInput.value = "";
   
@@ -961,7 +979,7 @@ function createNote(title = "Untitled Scratchpad", content = "", folderId = unde
   // it would open on an empty pane with nowhere to type. Only that mode strands
   // the user: Split still shows an editor, and an import or the welcome note
   // arrives with content worth previewing, so both are left as they are.
-  if (!content && currentLayoutMode === "preview") setLayoutMode("edit");
+  if (!newNote.content && currentLayoutMode === "preview") setLayoutMode("edit");
   primaryEditor.focus();
   return saved;
 }
@@ -998,7 +1016,7 @@ function loadActiveNote({ reloadSecondary = false } = {}) {
   primaryEditor.loadDocument(activeNote.content, { foldKey: noteFoldKey(activeNote), format: getNoteFormat(activeNote) });
   syncSecondaryNoteUi(reloadSecondary);
   
-  updateWordCharCount();
+  updateActiveNoteStats();
   updateMarkdownPreview();
   
   // Reset scrolling of editor & preview
@@ -1028,7 +1046,7 @@ function clearEmptyCollectionUi() {
   findMatches = [];
   activeMatchIndex = -1;
   if (isFindBarOpen) runFind({ selectActive: false });
-  updateWordCharCount();
+  updateActiveNoteStats();
   syncCompareControl();
   // Leave no collection preview behind after leaving a workspace.
   for (const element of [markdownPreview, secondaryMarkdownPreview]) element.replaceChildren();
@@ -1583,7 +1601,6 @@ function handleEditorInput() {
   activeNote.content = primaryEditor.value;
   activeNote.updatedAt = Date.now();
   scheduleMcpNoteUpdate(activeNote.id);
-  updateCursorPositionForText(primaryEditor);
   scheduleNoteComparisonRefresh();
   if (isFindBarOpen) {
     runFind({ preserveActive: true, selectActive: false });
@@ -1603,7 +1620,7 @@ function handleEditorInput() {
   clearTimeout(primaryPreviewDebounceTimer);
   primaryPreviewDebounceTimer = setTimeout(() => {
     updateMarkdownPreview();
-    if (activePane === "primary") updateWordCharCountForText(primaryEditor);
+    if (activePane === "primary") updateNoteStatsForEditor(primaryEditor);
   }, 150);
 }
 
@@ -1661,8 +1678,8 @@ function setSavedState(options = { preserveNotification: Boolean(activeDbPath) }
   }
 }
 
-function updateWordCharCount() {
-  updateWordCharCountForText(isSplitNoteMode && activePane === "secondary" ? secondaryEditor : primaryEditor);
+function updateActiveNoteStats() {
+  updateNoteStatsForEditor(isSplitNoteMode && activePane === "secondary" ? secondaryEditor : primaryEditor);
 }
 
 function updateMarkdownPreview() {
@@ -1810,6 +1827,15 @@ function applyEditorLineNumbers(value, { persist = true, render = true } = {}) {
   }
 }
 
+function applyEditorWordWrap(value, { persist = true } = {}) {
+  editorWordWrapEnabled = normalizeEditorWordWrap(value);
+  wordWrapToggle.textContent = editorWordWrapEnabled ? "On" : "Off";
+  wordWrapToggle.setAttribute("aria-pressed", String(editorWordWrapEnabled));
+  primaryEditor.setWordWrap(editorWordWrapEnabled);
+  secondaryEditor.setWordWrap(editorWordWrapEnabled);
+  if (persist) prefs.set("scratchpad_editor_word_wrap", String(editorWordWrapEnabled));
+}
+
 function applySyntaxHighlighting(value, { persist = true, render = true } = {}) {
   syntaxHighlightingEnabled = normalizeSyntaxHighlighting(value);
   document.documentElement.classList.toggle("syntax-highlighting-enabled", syntaxHighlightingEnabled);
@@ -1848,6 +1874,7 @@ function loadViewPreferences() {
     prefs.get("scratchpad_editor_line_numbers") ?? DEFAULT_EDITOR_LINE_NUMBERS,
     { persist: false }
   );
+  applyEditorWordWrap(prefs.get("scratchpad_editor_word_wrap"), { persist: false });
 }
 
 function toggleSidebar() {
@@ -2683,9 +2710,9 @@ function attachEventListeners() {
   primaryEditor.addEventListener("keydown", event => { if (!primaryEditor.readOnly) handleMarkdownAutocomplete(event, primaryEditor); });
   primaryEditor.addEventListener("keydown", event => { if (!primaryEditor.readOnly) handleEditorSmartKeydown(event, primaryEditor); });
   primaryEditor.addEventListener("paste", event => { if (!primaryEditor.readOnly) handleMarkdownPaste(event, primaryEditor); });
-  primaryEditor.addEventListener("select", updateWordCharCount);
-  primaryEditor.addEventListener("mouseup", updateWordCharCount);
-  primaryEditor.addEventListener("keyup", updateWordCharCount);
+  primaryEditor.addEventListener("select", updateActiveNoteStats);
+  primaryEditor.addEventListener("mouseup", updateActiveNoteStats);
+  primaryEditor.addEventListener("keyup", updateActiveNoteStats);
   noteTitleInput.addEventListener("input", handleTitleInput);
 
   window.addEventListener("resize", () => scheduleFindHighlightRedraw(80));
@@ -2795,9 +2822,9 @@ function attachEventListeners() {
   secondaryEditor.addEventListener("keydown", event => { if (!secondaryEditor.readOnly) handleMarkdownAutocomplete(event, secondaryEditor); });
   secondaryEditor.addEventListener("keydown", event => { if (!secondaryEditor.readOnly) handleEditorSmartKeydown(event, secondaryEditor); });
   secondaryEditor.addEventListener("paste", event => { if (!secondaryEditor.readOnly) handleMarkdownPaste(event, secondaryEditor); });
-  secondaryEditor.addEventListener("select", () => updateWordCharCountForText(secondaryEditor));
-  secondaryEditor.addEventListener("mouseup", () => updateWordCharCountForText(secondaryEditor));
-  secondaryEditor.addEventListener("keyup", () => updateWordCharCountForText(secondaryEditor));
+  secondaryEditor.addEventListener("select", updateActiveNoteStats);
+  secondaryEditor.addEventListener("mouseup", updateActiveNoteStats);
+  secondaryEditor.addEventListener("keyup", updateActiveNoteStats);
   secondaryEditor.addEventListener("focus", () => setActivePane("secondary"));
   primaryEditor.addEventListener("focus", () => setActivePane("primary"));
   secondaryNoteTitle.addEventListener("focus", () => setActivePane("secondary"));
@@ -2857,6 +2884,7 @@ function attachEventListeners() {
   lineNumbersToggle.addEventListener("click", () => {
     applyEditorLineNumbers(!editorLineNumbersEnabled);
   });
+  wordWrapToggle.addEventListener("click", () => applyEditorWordWrap(!editorWordWrapEnabled));
 
   copyMarkdownBtn.addEventListener("click", copyMarkdownToClipboard);
   copyHtmlBtn.addEventListener("click", copyHtmlToClipboard);
@@ -2916,6 +2944,11 @@ function attachEventListeners() {
     if (contextMenuNoteId) {
       toggleNotePinned(contextMenuNoteId);
     }
+  });
+  ctxDuplicateNoteBtn.addEventListener("click", () => {
+    const noteId = contextMenuNoteId;
+    hideContextMenu();
+    if (noteId) duplicateNote(noteId);
   });
   ctxDeleteNoteBtn.addEventListener("click", () => {
     const noteId = contextMenuNoteId;
@@ -3298,6 +3331,7 @@ function setRecoveryRequiredState() {
 function refreshEditorAvailability() {
   syncAppInert();
   const locked = isCollectionMutationBlocked();
+  ctxDuplicateNoteBtn.disabled = locked;
   const hasPrimaryNote = notes.some(note => note.id === activeNoteId);
   const hasSecondaryNote = secondaryNoteId !== activeNoteId && notes.some(note => note.id === secondaryNoteId);
   primaryEditor.readOnly = noteTitleInput.readOnly = locked || !hasPrimaryNote;
@@ -4412,6 +4446,7 @@ function showContextMenu(e, noteId = null, folderId = null) {
   setFolderContextVisibility(Boolean(folderId));
   ctxDeleteNoteBtn.style.display = noteId ? "flex" : "none";
   ctxDeleteNoteDivider.style.display = noteId ? "block" : "none";
+  ctxDuplicateNoteBtn.style.display = noteId ? "flex" : "none";
   
   if (noteId) {
     contextMenuNoteId = noteId;
@@ -4907,7 +4942,7 @@ function loadSecondaryNote() {
   const compareStopped = syncCompareControl();
   updateSecondaryEditor();
   if (compareStopped) renderPrimaryEditor();
-  updateWordCharCount();
+  updateActiveNoteStats();
 }
 
 function handleSecondaryEditorInput() {
@@ -4918,7 +4953,6 @@ function handleSecondaryEditorInput() {
   note.content = secondaryEditor.value;
   note.updatedAt = Date.now();
   scheduleMcpNoteUpdate(note.id);
-  updateCursorPositionForText(secondaryEditor);
   scheduleNoteComparisonRefresh();
   secondaryEditorRenderScheduler.schedule();
 
@@ -4932,7 +4966,7 @@ function handleSecondaryEditorInput() {
   secondaryPreviewDebounceTimer = setTimeout(() => {
     updateSecondaryMarkdownPreview();
     if (activePane === "secondary") {
-      updateWordCharCountForText(secondaryEditor);
+      updateNoteStatsForEditor(secondaryEditor);
     }
   }, 150);
 }
@@ -4968,69 +5002,41 @@ function setActivePane(pane) {
   if (pane === "secondary") {
     primaryPaneWrapper.classList.remove("active-pane");
     secondaryPaneWrapper.classList.add("active-pane");
-    updateWordCharCountForText(secondaryEditor);
+    updateNoteStatsForEditor(secondaryEditor);
   } else {
     primaryPaneWrapper.classList.add("active-pane");
     secondaryPaneWrapper.classList.remove("active-pane");
-    updateWordCharCountForText(primaryEditor);
+    updateNoteStatsForEditor(primaryEditor);
   }
 }
 
-function countWords(text) {
-  let count = 0;
-  for (const _ of text.matchAll(/\S+/g)) count += 1;
-  return count;
+function countLabel(count, unit) {
+  return `${count} ${unit}${count === 1 ? "" : "s"}`;
 }
 
-// Selection changes (every click, arrow key and keyup) refresh the status bar,
-// so a document's totals are reused until its content changes.
-const documentStatsCache = new WeakMap();
-function getDocumentStats(el) {
-  const version = el.documentVersion;
-  const cached = documentStatsCache.get(el);
-  if (version !== undefined && cached?.version === version) return cached;
-  const text = el.value || "";
-  const stats = { version, words: countWords(text), characters: text.length };
-  documentStatsCache.set(el, stats);
-  return stats;
-}
-
-function updateWordCharCountForText(el) {
-  const { words: totalWords, characters: totalChars } = getDocumentStats(el);
-  
-  wordCharCount.textContent = `${totalWords} word${totalWords !== 1 ? 's' : ''} • ${totalChars} character${totalChars !== 1 ? 's' : ''}`;
-  updateCursorPositionForText(el);
+function updateNoteStatsForEditor(editor) {
+  updateCursorPositionForText(editor);
   updateFormatStatus();
+  const { length, lines } = editor.view.state.doc;
+  const totals = [countLabel(editor.wordCount, "word"), countLabel(length, "character"),
+    countLabel(noteFormatStatus.hidden ? 0 : lines, "line")].join(" • ");
+  if (wordCharCount.textContent !== totals) wordCharCount.textContent = wordCharCount.title = totals;
 
-  const start = el.selectionStart;
-  const end = el.selectionEnd;
-  
-  if (start !== end && start !== undefined && end !== undefined) {
-    const selectedText = el.view
-      ? el.view.state.sliceDoc(start, end)
-      : (el.value || "").substring(start, end);
-    const selectedWords = countWords(selectedText);
-    const selectedChars = selectedText.length;
-    
-    selectionCount.textContent = `${selectedWords} word${selectedWords !== 1 ? 's' : ''} • ${selectedChars} character${selectedChars !== 1 ? 's' : ''} selected`;
-    selectionCount.style.display = "inline-block";
-  } else {
-    selectionCount.style.display = "none";
+  const selected = editor.selectionStats;
+  selectionCount.hidden = !selected;
+  if (selected) {
+    const summary = `${countLabel(selected.words, "word")} • ${countLabel(selected.characters, "character")} selected`;
+    if (selectionCount.textContent !== summary) selectionCount.textContent = selectionCount.title = summary;
   }
 }
 
-function updateCursorPositionForText(el) {
-  const start = el.selectionStart ?? 0;
-  const end = el.selectionEnd ?? start;
-  const direction = el.selectionDirection || "none";
-  // The editor finds the line in its document tree; a plain textarea falls back
-  // to scanning its text.
-  const position = typeof el.lineColumnAt === "function"
-    ? el.lineColumnAt(start !== end && direction === "backward" ? start : end)
-    : getCursorPosition(el.value || "", start, end, direction);
-
-  cursorPosition.textContent = `Ln ${position.line}, Col ${position.column}`;
-  cursorPosition.title = `Line ${position.line}, column ${position.column}`;
+function updateCursorPositionForText(editor) {
+  const { line, column } = editor.lineColumnAt(editor.view.state.selection.main.head);
+  const position = `Ln ${line}, Col ${column}`;
+  if (cursorPosition.textContent !== position) {
+    cursorPosition.textContent = position;
+    cursorPosition.title = `Line ${line}, column ${column}`;
+  }
 }
 
 // Show the detected format of the note in the active pane, so it is clear
@@ -5043,7 +5049,9 @@ function updateFormatStatus() {
   const format = getNoteFormat(note);
   const name = FORMAT_NAMES[format] ?? format;
   const highlightingOff = !syntaxHighlightingEnabled && format !== "TXT";
-  noteFormatStatus.textContent = highlightingOff ? `${name} • highlighting off` : name;
+  const status = highlightingOff ? `${name} • highlighting off` : name;
+  if (noteFormatStatus.textContent === status) return;
+  noteFormatStatus.textContent = status;
   noteFormatStatus.title = highlightingOff
     ? `Detected format: ${name}. Syntax highlighting is off (Scratchpad menu → Appearance).`
     : `Detected format: ${name}`;

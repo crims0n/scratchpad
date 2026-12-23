@@ -42,6 +42,14 @@ test("native preview sanitizes Markdown, auto-prints a ready note and retains it
   assert.equal(app.calls.at(-1), "close_note_print");
 });
 
+test("the print preview keeps compact table cells and native header groups", async () => {
+  await boot({ snapshot: { title: "Dates", content: "| Due date | Run ID |\n| --- | --- |\n| 2026-12-23 | JOB-1842 |" } });
+  assert.deepEqual([...document.querySelectorAll("table td")].map(cell => cell.textContent), ["2026-12-23", "JOB-1842"]);
+  const style = document.querySelector("head style").textContent;
+  assert.match(style, /@media print[^]*th, td \{[^}]*min-width: calc\(10ch \+ 12px\)/);
+  assert.match(style, /thead \{ display: table-header-group/);
+});
+
 test("native print failure reports no success and the preview supports retry", async () => {
   let error = true;
   const app = await boot({ onPrint: () => { if (error) throw new Error("printer unavailable"); } });

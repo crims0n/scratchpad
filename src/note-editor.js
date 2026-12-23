@@ -8,6 +8,7 @@ import {
   placeholder as editorPlaceholder, redo, undo, unfoldEffect
 } from "./vendor/codemirror.js";
 import { getChangedRange } from "./editor-edit.js";
+import { DEFAULT_EDITOR_WORD_WRAP } from "./view-preferences.js";
 import { styleNonce } from "./style-nonce.js";
 import { createEditorDecorationBuilder } from "./syntax-highlighting.js";
 import { canFoldDocument, editorFolding, editorFoldGutter, foldingFormatEffect, getEditorFolds, getEditorFoldAtLine, revealFoldedRange } from "./editor-folding.js";
@@ -25,6 +26,35 @@ const presentationField = StateField.define({
       : value;
   },
   provide: field => EditorView.decorations.from(field, value => value.marks)
+});
+
+function countWords(doc, from = 0, to = doc.length, continueWord = false) {
+  let words = 0;
+  for (const chunk of doc.iterRange(from, to)) {
+    for (const _ of chunk.matchAll(/\S+/g)) words += 1;
+    if (continueWord && /^\S/.test(chunk)) words -= 1;
+    continueWord = /\S/.test(chunk.at(-1) ?? "");
+  }
+  return words;
+}
+
+function countAffectedWords(doc, from, to) {
+  // Also check the character after the edit: deleting or inserting whitespace
+  // can join or split a word whose first character is outside the edit.
+  return countWords(doc, from, Math.min(doc.length, to + 1), /\S/.test(doc.sliceString(Math.max(0, from - 1), from)));
+}
+
+const wordCount = StateField.define({
+  create: state => countWords(state.doc),
+  update(words, transaction) {
+    if (transaction.docChanged) {
+      transaction.changes.iterChanges((fromBefore, toBefore, fromAfter, toAfter) => {
+        words += countAffectedWords(transaction.newDoc, fromAfter, toAfter)
+          - countAffectedWords(transaction.startState.doc, fromBefore, toBefore);
+      });
+    }
+    return words;
+  }
 });
 
 class ChangeMarker extends GutterMarker {
@@ -67,6 +97,7 @@ export function createNoteEditor(element, { label, placeholder = "" } = {}) {
   const readonlyConfig = new Compartment();
   const placeholderConfig = new Compartment();
   const gutterConfig = new Compartment();
+  const wrapConfig = new Compartment();
   const buildDecorations = createEditorDecorationBuilder();
   // Each adapter belongs to one pane; keys identify collection + note.
   const foldSessions = new Map();
@@ -79,6 +110,8 @@ export function createNoteEditor(element, { label, placeholder = "" } = {}) {
   let silent = false;
   let destroyed = false;
   let documentVersion = 0;
+  let wordWrap = DEFAULT_EDITOR_WORD_WRAP;
+  let selectionStats;
   let view;
   function emit(type, event) {
     for (const listener of listeners.get(type) ?? []) {
@@ -95,11 +128,12 @@ export function createNoteEditor(element, { label, placeholder = "" } = {}) {
       // CodeMirror mounts its generated styles as a style element in a
       // document; without the nonce the CSP blocks it.
       EditorView.cspNonce.of(styleNonce(element.ownerDocument)),
-      history(), drawSelection(), dropCursor(), EditorView.lineWrapping,
-      EditorState.tabSize.of(4), presentationField,
+      history(), drawSelection(), dropCursor(),
+      EditorState.tabSize.of(4), presentationField, wordCount,
       readonlyConfig.of([EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly)]),
       placeholderConfig.of([editorPlaceholder(placeholderText), EditorView.contentAttributes.of({ "aria-placeholder": placeholderText })]),
       gutterConfig.of([]),
+      wrapConfig.of(wordWrap ? EditorView.lineWrapping : []),
       EditorView.contentAttributes.of(contentAttributes),
       EditorView.domEventHandlers({
         keydown(event) { emit("keydown", event); return event.defaultPrevented; },
@@ -133,6 +167,28 @@ export function createNoteEditor(element, { label, placeholder = "" } = {}) {
     get contentDOM() { return view.contentDOM; },
     get value() { return view.state.doc.toString(); },
     get documentVersion() { return documentVersion; },
+    get wordCount() { return view.state.field(wordCount); },
+    get selectionStats() {
+      const { doc, selection: { main: { from, to } } } = view.state;
+      if (from === to) return null;
+      if (selectionStats?.version !== documentVersion || selectionStats.from !== from || selectionStats.to !== to) {
+        selectionStats = { version: documentVersion, from, to, words: countWords(doc, from, to), characters: to - from };
+      }
+      return selectionStats;
+    },
+    setWordWrap(enabled) {
+      if (enabled === wordWrap) return;
+      wordWrap = enabled;
+      const effects = [wrapConfig.reconfigure(enabled ? EditorView.lineWrapping : [])];
+      if (view.scrollDOM.scrollTop > 0) {
+        // Reflow changes the pixel offset and height of wrapped lines. Keep the
+        // source line at the top of the viewport anchored through measurement.
+        const top = view.scrollDOM.scrollTop - view.documentPadding.top;
+        const anchor = view.lineBlockAtHeight(Math.max(0, top)).from;
+        effects.push(EditorView.scrollIntoView(anchor, { y: "start", yMargin: 0 }));
+      }
+      view.dispatch({ effects });
+    },
     // Line and column of an offset without materializing the document.
     lineColumnAt(offset) {
       const doc = view.state.doc;
