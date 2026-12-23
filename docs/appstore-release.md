@@ -29,6 +29,12 @@ It then signs the installer package, checks that signature, and validates it wit
 
 `tauri.appstore.conf.json` alone builds the sandboxed flavor under the development bundle ID, which keeps test data out of the real App Store container. Sign it ad hoc with `src-tauri/Entitlements.appstore.plist` to try it locally. Don't launch builds made with `tauri.appstore-release.conf.json` locally.
 
+## Moving notes from the website edition
+
+The two editions store local notes and preferences in their own app data locations. To copy local notes, folders, and trash, select **Local notes** in the website edition and choose **Back Up Collection…**. In the App Store edition, switch to **Local notes**, back up anything you want to keep there, then use **Restore Collection…** and review the replacement before confirming.
+
+To use an existing workspace in the App Store edition, close it in the website edition and open the same file via **Open or create workspace…**. Scratchpad remembers access after you select the file. Set up preferences and agent access in the App Store edition, and copy its executable path from **MCP Configuration** if you use an MCP client.
+
 ## Credentials
 
 These secrets are stored in the `appstore-signing` environment. That environment requires a maintainer's approval and only allows `main`.

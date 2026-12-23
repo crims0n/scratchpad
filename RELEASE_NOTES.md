@@ -1,13 +1,13 @@
-# Scratchpad v1.1.2
+# Scratchpad v1.2.0
 
 ## What's changed
 
-- Scratchpad checks an existing SQLite file before opening it as a workspace, protecting unrelated databases from changes. Exports also protect workspace sidecar files and recovery checkpoints from being overwritten.
-- Failed local saves stay visible until saving succeeds. Autosave preserves active folder edits and sidebar drags, and creating or deleting a note preserves undo history, selection, and scroll in panes that keep showing the same note.
-- Copy and export use the active pane. Regex Replace keeps the surrounding text context, and Trash stays open while restore or empty operations run.
-- Sidebar search and Find do less work as you type. Markdown previews handle links, compact tables, and emphasis more reliably.
-- MCP clients receive pending replies when they close their input and can fall back from discovery to legacy initialization. Turning off agent access stops new writes while a save is pending. MCP edits also keep split-pane titles and Compare up to date.
-- macOS quit prompts are more reliable. Release verification removes macOS signing credentials before running launch checks and rejects failures when inspecting entitlements.
+- **Quick Switcher** opens with Cmd/Ctrl+K, including in Focus Mode. Search by title, folder, or format, then press Enter to open the note or Cmd/Ctrl+Enter to open it side by side.
+- **Recent Workspaces** gives you quick access to your last five workspace files. If a file moves or becomes unavailable, locate it again or remove it from the list.
+- **Export Collection as Markdown…** saves your active notes as individual UTF-8 Markdown files in a new folder, preserving your folder layout. Use **Back Up Collection…** to make a restorable copy that includes trash.
+- **Duplicate Note** creates an editable copy from the sidebar. Turn **Word wrap** on or off under Appearance. The status bar counts words, characters, and source lines in the active note, plus words and characters in the selected text.
+- Compact Markdown table values have more room in Preview and HTML export. **Print / Save as PDF…** opens the system print dialog for the active note.
+- Sidebar updates and editor folding do less work while you type. MCP reads and searches use less shared locking, and new connections have separate capacity from active sessions. MCP appends now enforce the 100,000 UTF-8 byte limit on the resulting note.
 
 ## Upgrading
 
