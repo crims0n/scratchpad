@@ -34,6 +34,7 @@ The frontend owns the live collection, selected notes, and unsaved edits. A work
 | Native entry/commands | [`src-tauri/src/main.rs`](../src-tauri/src/main.rs), [`lib.rs`](../src-tauri/src/lib.rs), [`native_ipc_tests.rs`](../src-tauri/src/native_ipc_tests.rs) |
 | Workspace access | [`src-tauri/src/workspace.rs`](../src-tauri/src/workspace.rs): selected-file grants and native preferences; SQLite commands are in `lib.rs` |
 | Native file handling | [`file_export.rs`](../src-tauri/src/file_export.rs), [`backup.rs`](../src-tauri/src/backup.rs), [`recovery.rs`](../src-tauri/src/recovery.rs): staged/verified writes, safety copies, and local restore checkpoints |
+| Native MCP writes | [`mcp/writes.rs`](../src-tauri/src/mcp/writes.rs) defines the eight tool argument schemas and validates typed write requests before dispatch. |
 | Native services | [`mcp.rs`](../src-tauri/src/mcp.rs), [`updates.rs`](../src-tauri/src/updates.rs), [`note_print.rs`](../src-tauri/src/note_print.rs), [`macos_quit.rs`](../src-tauri/src/macos_quit.rs) |
 | Product documentation | [`README`](../README.md), [`welcome-note.js`](../src/welcome-note.js), Help in [`src/index.html`](../src/index.html), and [`site/`](../site/index.html) |
 
@@ -103,7 +104,8 @@ flowchart TD
     Relay <-->|Authenticated loopback TCP| Server[Rust MCP service]
     Server -->|Reads| Snapshot[Live snapshot and revisions]
     UI[Main frontend] -->|Publish updates| Snapshot
-    Server -->|Write event| Writer[Frontend MCP writer]
+    Server -->|Typed write request| Validation[Native write validation]
+    Validation -->|Write event| Writer[Frontend MCP writer]
     Writer -->|Permission and revision checks| Queue[Operation queue and persistence]
     Queue -->|Result| Server
 ```
