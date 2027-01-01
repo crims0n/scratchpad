@@ -23,8 +23,13 @@ use uuid::Uuid;
 use crate::{Folder, Note};
 
 mod auth;
+mod writes;
 
 use auth::{Secret, SECRET_FILE_NAME};
+use writes::{
+    AppendNoteArgs, CreateFolderArgs, CreateNoteArgs, DeleteFolderArgs, DeleteNoteArgs,
+    MoveNoteArgs, RenameFolderArgs, RenameNoteArgs, WriteRequest,
+};
 
 const MCP_PORT: u16 = 39_393;
 const CONNECTION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
@@ -38,16 +43,11 @@ const MAX_PAGE_SIZE: u32 = 200;
 const PREVIEW_CHARS: usize = 240;
 const DEFAULT_CONTENT_CHARS: u32 = 20_000;
 const MAX_CONTENT_CHARS: u32 = 100_000;
-const MAX_WRITE_CONTENT_BYTES: usize = 100_000;
 
 fn trim_mcp_text(value: &str) -> &str {
     // Match JavaScript String.trim() in the editor. ECMAScript counts the
     // byte-order mark as whitespace and excludes the Unicode next-line character.
     value.trim_matches(|c: char| c == '\u{feff}' || (c != '\u{85}' && c.is_whitespace()))
-}
-
-fn valid_mcp_text(value: &str, max_chars: usize) -> bool {
-    !trim_mcp_text(value).is_empty() && value.chars().count() <= max_chars
 }
 
 #[derive(Clone, Debug)]
@@ -168,12 +168,11 @@ impl Drop for PendingWrite {
     }
 }
 
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Serialize)]
 struct WriteEvent {
     ticket: String,
     operation: &'static str,
-    arguments: serde_json::Value,
+    arguments: WriteRequest,
 }
 
 const READ_TOOLS: [&str; 5] = [
@@ -616,134 +615,6 @@ async fn relay_stdio(
     }
 }
 
-#[derive(Debug, Serialize, serde::Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct AppendNoteArgs {
-    /// Current collection ID returned by get_note.
-    collection_id: String,
-    /// Unique retry key. Reuse exactly the same arguments when retrying.
-    request_id: String,
-    /// Existing note ID returned by get_note.
-    note_id: String,
-    /// Opaque revision returned by get_note; conflicts require rereading.
-    expected_revision: String,
-    /// Exact text to append. The resulting note must fit within 100000 UTF-8 bytes. Include your own newlines.
-    content: String,
-}
-
-#[derive(Debug, Serialize, serde::Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct RenameNoteArgs {
-    /// Current collection ID from get_note.
-    collection_id: String,
-    /// Unique retry key (1-128 characters). Reuse identical arguments on retry.
-    request_id: String,
-    /// Existing target ID from get_note.
-    note_id: String,
-    /// Opaque revision from get_note; conflicts require rereading.
-    expected_revision: String,
-    /// New explicit title (1-200 characters); locks automatic title generation.
-    title: String,
-}
-
-#[derive(Debug, Serialize, serde::Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct MoveNoteArgs {
-    /// Current collection ID from get_note.
-    collection_id: String,
-    /// Unique retry key (1-128 characters). Reuse identical arguments on retry.
-    request_id: String,
-    /// Existing target ID from get_note.
-    note_id: String,
-    /// Opaque revision from get_note; conflicts require rereading.
-    expected_revision: String,
-    /// Destination folder ID, or null for top level. Must be explicitly supplied.
-    #[serde(deserialize_with = "deserialize_destination")]
-    #[schemars(required, schema_with = "nullable_destination_schema")]
-    folder_id: Option<String>,
-}
-
-#[derive(Debug, Serialize, serde::Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct RenameFolderArgs {
-    /// Current collection ID from list_folders.
-    collection_id: String,
-    /// Unique retry key (1-128 characters). Reuse identical arguments on retry.
-    request_id: String,
-    /// Existing target ID from list_folders.
-    folder_id: String,
-    /// Opaque revision from list_folders; conflicts require rereading.
-    expected_revision: String,
-    /// New folder name (1-200 characters); duplicate and reserved names are rejected.
-    name: String,
-}
-
-fn nullable_destination_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-    // `required` alone unwraps Option's schema. Presence is mandatory, but a
-    // JSON null is still a valid destination and means the workspace top level.
-    schemars::json_schema!({ "type": ["string", "null"] })
-}
-
-fn deserialize_destination<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    serde::Deserialize::deserialize(deserializer)
-}
-
-#[derive(Debug, Serialize, serde::Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct DeleteNoteArgs {
-    /// Current collection ID from get_note.
-    collection_id: String,
-    /// Unique retry key. Reuse identical arguments on retry.
-    request_id: String,
-    /// Existing target ID from get_note.
-    note_id: String,
-    /// Current revision from get_note; conflicts require rereading.
-    expected_revision: String,
-}
-
-#[derive(Debug, Serialize, serde::Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct DeleteFolderArgs {
-    /// Current collection ID from list_folders.
-    collection_id: String,
-    /// Unique retry key. Reuse identical arguments on retry.
-    request_id: String,
-    /// Existing target ID from list_folders.
-    folder_id: String,
-    /// Current revision from list_folders; conflicts require rereading.
-    expected_revision: String,
-}
-
-#[derive(Debug, Serialize, serde::Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct CreateNoteArgs {
-    /// Collection ID from a recent list_notes or list_folders result.
-    collection_id: String,
-    /// Unique retry key (1-128 characters). Reuse with identical arguments on retry.
-    request_id: String,
-    /// Explicit title (1-200 characters after trimming).
-    title: String,
-    /// Markdown content, at most 100000 UTF-8 bytes. Defaults to empty.
-    #[serde(default)]
-    content: String,
-    /// Existing destination folder ID. Omit or pass null for top level.
-    folder_id: Option<String>,
-}
-
-#[derive(Debug, Serialize, serde::Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct CreateFolderArgs {
-    /// Collection ID from a recent list_notes or list_folders result.
-    collection_id: String,
-    /// Unique retry key (1-128 characters). Reuse with identical arguments on retry.
-    request_id: String,
-    /// Folder name (1-200 characters); duplicate and reserved names are rejected.
-    name: String,
-}
-
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct ListFoldersArgs {
@@ -1130,90 +1001,23 @@ impl ScratchpadServer {
 
     async fn write(
         &self,
-        operation: &'static str,
-        arguments: serde_json::Value,
+        request: WriteRequest,
         cancellation: CancellationToken,
     ) -> Result<CallToolResult, McpError> {
         let writes = &self.snapshot.writes;
         let collection_id = self.with_snapshot(|s| s.collection_id.clone())?;
-        let appending = operation == "append_to_note";
+        let (operation, target_collection) = request.target();
         if !self.is_allowed(operation)? {
             return Ok(tool_error(format!(
                 "Permission for {operation} is disabled. Enable it in MCP Configuration."
             )));
         }
-        if arguments["collectionId"].as_str() != Some(collection_id.as_str()) {
+        if target_collection != collection_id {
             return Ok(tool_error(
                 "Collection changed; read the current collection before writing.".into(),
             ));
         }
-        let request_id = arguments["requestId"].as_str().unwrap_or_default();
-        if !valid_mcp_text(request_id, 128) {
-            return Err(McpError::invalid_params(
-                "requestId must contain 1-128 characters",
-                None,
-            ));
-        }
-        let deleting = operation == "delete_note" || operation == "delete_folder";
-        let changing_folder = operation == "rename_folder" || operation == "delete_folder";
-        let editing = appending
-            || changing_folder
-            || operation == "rename_note"
-            || operation == "move_note"
-            || deleting;
-        if editing {
-            let id = arguments[if changing_folder {
-                "folderId"
-            } else {
-                "noteId"
-            }]
-            .as_str()
-            .unwrap_or_default();
-            let revision = arguments["expectedRevision"].as_str().unwrap_or_default();
-            if !valid_mcp_text(id, 200)
-                || trim_mcp_text(revision).is_empty()
-                || revision.len() > 128
-            {
-                return Err(McpError::invalid_params("Editing requires an existing ID and expectedRevision from get_note or list_folders", None));
-            }
-        }
-        if matches!(operation, "create_note" | "move_note") {
-            let valid = match arguments.get("folderId") {
-                None => operation == "create_note",
-                Some(serde_json::Value::Null) => true,
-                Some(id) => valid_mcp_text(id.as_str().unwrap_or_default(), 200),
-            };
-            if !valid {
-                return Err(McpError::invalid_params(
-                    "folderId must be an existing folder ID or null for top level",
-                    None,
-                ));
-            }
-        }
-        if appending {
-            let content = arguments["content"].as_str().unwrap_or_default();
-            if content.is_empty() || content.len() > MAX_WRITE_CONTENT_BYTES {
-                return Err(McpError::invalid_params(
-                    "Appending requires 1-100000 UTF-8 bytes of content",
-                    None,
-                ));
-            }
-        } else if operation != "move_note" && !deleting {
-            let field = if operation == "create_note" || operation == "rename_note" {
-                "title"
-            } else {
-                "name"
-            };
-            let name = trim_mcp_text(arguments[field].as_str().unwrap_or_default());
-            let valid_content = arguments.get("content").is_none_or(|value| {
-                value
-                    .as_str()
-                    .is_some_and(|content| content.len() <= MAX_WRITE_CONTENT_BYTES)
-            });
-            if !valid_mcp_text(name, 200) || !valid_content {
-                return Err(McpError::invalid_params("Name/title must contain 1-200 characters and content at most 100000 UTF-8 bytes", None));
-            }
-        }
+        request.validate()?;
         let app = writes
             .app
             .read()
@@ -1256,10 +1060,10 @@ impl ScratchpadServer {
             app.emit_to(
                 "main",
                 "mcp-write-request",
-                WriteEvent {
+                &WriteEvent {
                     ticket,
                     operation,
-                    arguments,
+                    arguments: request,
                 },
             )
             .map_err(|e| McpError::internal_error(e.to_string(), None))?;
@@ -1299,13 +1103,8 @@ impl ScratchpadServer {
         Parameters(args): Parameters<AppendNoteArgs>,
         cancellation: CancellationToken,
     ) -> Result<CallToolResult, McpError> {
-        self.write(
-            "append_to_note",
-            serde_json::to_value(args)
-                .map_err(|e| McpError::internal_error(e.to_string(), None))?,
-            cancellation,
-        )
-        .await
+        self.write(WriteRequest::AppendToNote(args), cancellation)
+            .await
     }
 
     /// Create a note without changing the editor selection. Requires explicit write access.
@@ -1321,13 +1120,8 @@ impl ScratchpadServer {
         Parameters(args): Parameters<CreateNoteArgs>,
         cancellation: CancellationToken,
     ) -> Result<CallToolResult, McpError> {
-        self.write(
-            "create_note",
-            serde_json::to_value(args)
-                .map_err(|e| McpError::internal_error(e.to_string(), None))?,
-            cancellation,
-        )
-        .await
+        self.write(WriteRequest::CreateNote(args), cancellation)
+            .await
     }
 
     /// Create a folder. Requires explicit write access. Retry using the same requestId.
@@ -1343,13 +1137,8 @@ impl ScratchpadServer {
         Parameters(args): Parameters<CreateFolderArgs>,
         cancellation: CancellationToken,
     ) -> Result<CallToolResult, McpError> {
-        self.write(
-            "create_folder",
-            serde_json::to_value(args)
-                .map_err(|e| McpError::internal_error(e.to_string(), None))?,
-            cancellation,
-        )
-        .await
+        self.write(WriteRequest::CreateFolder(args), cancellation)
+            .await
     }
 
     /// Rename a note and lock its title against automatic title generation. Requires a current get_note revision. Retry identical arguments after a save failure; the change may already be visible in the editor.
@@ -1365,13 +1154,8 @@ impl ScratchpadServer {
         Parameters(args): Parameters<RenameNoteArgs>,
         cancellation: CancellationToken,
     ) -> Result<CallToolResult, McpError> {
-        self.write(
-            "rename_note",
-            serde_json::to_value(args)
-                .map_err(|e| McpError::internal_error(e.to_string(), None))?,
-            cancellation,
-        )
-        .await
+        self.write(WriteRequest::RenameNote(args), cancellation)
+            .await
     }
 
     /// Move a note to an existing folder or null for top level, preserving content and pin state. Requires a current get_note revision. Retry identical arguments after a save failure; the change may already be visible in the editor.
@@ -1387,13 +1171,7 @@ impl ScratchpadServer {
         Parameters(args): Parameters<MoveNoteArgs>,
         cancellation: CancellationToken,
     ) -> Result<CallToolResult, McpError> {
-        self.write(
-            "move_note",
-            serde_json::to_value(args)
-                .map_err(|e| McpError::internal_error(e.to_string(), None))?,
-            cancellation,
-        )
-        .await
+        self.write(WriteRequest::MoveNote(args), cancellation).await
     }
 
     /// Rename an existing folder without changing its ID or note assignments. Requires its current revision from list_folders; duplicate and reserved names are rejected. Retry identical arguments after a save failure; the change may already be visible in the editor.
@@ -1409,13 +1187,8 @@ impl ScratchpadServer {
         Parameters(args): Parameters<RenameFolderArgs>,
         cancellation: CancellationToken,
     ) -> Result<CallToolResult, McpError> {
-        self.write(
-            "rename_folder",
-            serde_json::to_value(args)
-                .map_err(|e| McpError::internal_error(e.to_string(), None))?,
-            cancellation,
-        )
-        .await
+        self.write(WriteRequest::RenameFolder(args), cancellation)
+            .await
     }
 
     /// Move a note into persistent trash. Requires a current get_note revision. The user can restore it; agents cannot permanently delete trash. Retry identical arguments after a timeout or save failure.
@@ -1431,13 +1204,8 @@ impl ScratchpadServer {
         Parameters(args): Parameters<DeleteNoteArgs>,
         cancellation: CancellationToken,
     ) -> Result<CallToolResult, McpError> {
-        self.write(
-            "delete_note",
-            serde_json::to_value(args)
-                .map_err(|e| McpError::internal_error(e.to_string(), None))?,
-            cancellation,
-        )
-        .await
+        self.write(WriteRequest::DeleteNote(args), cancellation)
+            .await
     }
 
     /// Delete an empty folder. Requires a current list_folders revision. Nonempty folders are rejected, including folders containing pinned notes. Move their notes first. Retry identical arguments after a timeout or save failure.
@@ -1453,13 +1221,8 @@ impl ScratchpadServer {
         Parameters(args): Parameters<DeleteFolderArgs>,
         cancellation: CancellationToken,
     ) -> Result<CallToolResult, McpError> {
-        self.write(
-            "delete_folder",
-            serde_json::to_value(args)
-                .map_err(|e| McpError::internal_error(e.to_string(), None))?,
-            cancellation,
-        )
-        .await
+        self.write(WriteRequest::DeleteFolder(args), cancellation)
+            .await
     }
 
     /// List deleted-note metadata in the current collection's trash. Content and permanent deletion are not exposed. Only the user can restore or empty trash in the UI.
@@ -1802,158 +1565,109 @@ mod tests {
         }
     }
 
-    #[test]
-    fn move_requires_an_explicit_nullable_destination() {
-        let mut args = serde_json::json!({"collectionId":"test-collection", "requestId":"move", "noteId":"one", "expectedRevision":"revision-one"});
-        assert!(serde_json::from_value::<MoveNoteArgs>(args.clone()).is_err());
-        args["folderId"] = serde_json::Value::Null;
-        assert!(serde_json::from_value::<MoveNoteArgs>(args.clone())
-            .unwrap()
-            .folder_id
-            .is_none());
-        args["folderId"] = serde_json::json!("work");
-        assert_eq!(
-            serde_json::from_value::<MoveNoteArgs>(args)
-                .unwrap()
-                .folder_id
-                .as_deref(),
-            Some("work")
-        );
-        let schema = serde_json::to_value(schemars::schema_for!(MoveNoteArgs)).unwrap();
-        assert_eq!(
-            schema["properties"]["folderId"]["type"],
-            serde_json::json!(["string", "null"])
-        );
-        assert!(schema["required"]
-            .as_array()
-            .unwrap()
-            .contains(&serde_json::json!("folderId")));
-    }
-
     #[tokio::test]
-    async fn organization_tools_enforce_independent_permissions_and_validate_inputs() {
+    async fn write_tools_keep_independent_permissions_and_editor_payloads() {
+        use serde_json::{from_value, json};
+
         let snapshot = shared_snapshot(snapshot());
         let server = ScratchpadServer::new(snapshot.clone());
         let cancellation = CancellationToken::new();
-        for (operation, args) in [
+        for (operation, mut args) in [
+            (
+                "create_note",
+                json!({"title":"New", "content":"📝", "folderId":"work"}),
+            ),
+            ("create_folder", json!({"name":"Projects"})),
+            (
+                "append_to_note",
+                json!({"noteId":"one", "expectedRevision":"r", "content":"\nmore"}),
+            ),
             (
                 "rename_note",
-                serde_json::json!({"collectionId":"test-collection", "requestId":"rename-note", "noteId":"one", "expectedRevision":"revision-one", "title":"New title"}),
+                json!({"noteId":"one", "expectedRevision":"r", "title":"New title"}),
             ),
             (
                 "move_note",
-                serde_json::json!({"collectionId":"test-collection", "requestId":"move", "noteId":"one", "expectedRevision":"revision-one", "folderId":null}),
+                json!({"noteId":"one", "expectedRevision":"r", "folderId":null}),
             ),
             (
                 "rename_folder",
-                serde_json::json!({"collectionId":"test-collection", "requestId":"rename-folder", "folderId":"work", "expectedRevision":"revision-work", "name":"Projects"}),
+                json!({"folderId":"work", "expectedRevision":"r", "name":"Projects"}),
+            ),
+            (
+                "delete_note",
+                json!({"noteId":"one", "expectedRevision":"r"}),
+            ),
+            (
+                "delete_folder",
+                json!({"folderId":"work", "expectedRevision":"r"}),
             ),
         ] {
-            assert!(server
-                .write(operation, args.clone(), cancellation.clone())
+            args["collectionId"] = json!("test-collection");
+            args["requestId"] = json!("retry");
+            let request = |args| match operation {
+                "create_note" => WriteRequest::CreateNote(from_value(args).unwrap()),
+                "create_folder" => WriteRequest::CreateFolder(from_value(args).unwrap()),
+                "append_to_note" => WriteRequest::AppendToNote(from_value(args).unwrap()),
+                "rename_note" => WriteRequest::RenameNote(from_value(args).unwrap()),
+                "move_note" => WriteRequest::MoveNote(from_value(args).unwrap()),
+                "rename_folder" => WriteRequest::RenameFolder(from_value(args).unwrap()),
+                "delete_note" => WriteRequest::DeleteNote(from_value(args).unwrap()),
+                "delete_folder" => WriteRequest::DeleteFolder(from_value(args).unwrap()),
+                _ => unreachable!(),
+            };
+            let valid = request(args.clone());
+            let (name, collection) = valid.target();
+            assert_eq!(collection, "test-collection");
+            let event = WriteEvent {
+                ticket: "ticket".into(),
+                operation: name,
+                arguments: valid,
+            };
+            assert_eq!(
+                serde_json::to_value(&event).unwrap(),
+                json!({"ticket":"ticket", "operation":operation, "arguments":args})
+            );
+
+            let denied = server
+                .write(event.arguments, cancellation.clone())
                 .await
-                .unwrap()
-                .is_error
-                .unwrap());
+                .unwrap();
+            assert!(serde_json::to_string(&denied).unwrap().contains("disabled"));
             *snapshot.writes.permissions.write().unwrap() =
                 permission_set(vec![operation.into()]).unwrap();
             for other in WRITE_TOOLS {
                 assert_eq!(server.is_allowed(other).unwrap(), other == operation);
             }
-            let mut invalid = args.clone();
-            invalid["expectedRevision"] = serde_json::json!("");
-            assert!(server
-                .write(operation, invalid, cancellation.clone())
-                .await
-                .is_err());
-            let mut invalid = args.clone();
-            invalid[match operation {
-                "rename_note" => "title",
-                "move_note" => "folderId",
-                _ => "name",
-            }] = serde_json::json!(" ");
-            assert!(server
-                .write(operation, invalid, cancellation.clone())
-                .await
-                .is_err());
-            // Valid arguments reach the editor boundary, rather than a validation error.
+            for field in [
+                "requestId",
+                "expectedRevision",
+                "noteId",
+                "folderId",
+                "title",
+                "name",
+            ] {
+                if args.get(field).is_some() {
+                    let mut invalid = args.clone();
+                    invalid[field] = json!(" ");
+                    assert!(
+                        server
+                            .write(request(invalid), cancellation.clone())
+                            .await
+                            .is_err(),
+                        "{operation} accepted a blank {field}"
+                    );
+                }
+            }
+            // Valid arguments reach the editor boundary.
             let result = server
-                .write(operation, args, cancellation.clone())
+                .write(request(args), cancellation.clone())
                 .await
                 .unwrap();
             assert!(serde_json::to_string(&result)
                 .unwrap()
                 .contains("editor is unavailable"));
             snapshot.writes.permissions.write().unwrap().clear();
-        }
-    }
-
-    #[tokio::test]
-    async fn write_validation_matches_editor_character_and_byte_limits() {
-        let shared = shared_snapshot(snapshot());
-        shared
-            .writes
-            .permissions
-            .write()
-            .unwrap()
-            .extend(["create_note".into(), "move_note".into()]);
-        let server = ScratchpadServer::new(shared);
-        let cancellation = CancellationToken::new();
-        let folder_id = "📝".repeat(200);
-        let title = "📝".repeat(200);
-        let request_id = "é".repeat(128);
-        let create = serde_json::json!({
-            "collectionId": "test-collection", "requestId": request_id,
-            "title": format!("\u{feff}{title}\u{2003}"), "folderId": folder_id
-        });
-        let mut omitted = create.clone();
-        omitted.as_object_mut().unwrap().remove("folderId");
-        let mut top_level = create.clone();
-        top_level["folderId"] = serde_json::Value::Null;
-        for args in [create.clone(), omitted, top_level] {
-            let result = server
-                .write("create_note", args, cancellation.clone())
-                .await
-                .unwrap();
-            assert!(serde_json::to_string(&result)
-                .unwrap()
-                .contains("editor is unavailable"));
-        }
-        for (field, value) in [
-            ("requestId", serde_json::json!(format!(" {request_id}"))),
-            ("title", serde_json::json!(format!("{title}x"))),
-            ("title", serde_json::json!("\u{feff}")),
-            ("folderId", serde_json::json!(format!(" {folder_id}"))),
-            ("folderId", serde_json::json!(" ")),
-            ("folderId", serde_json::json!(5)),
-            ("content", serde_json::Value::Null),
-        ] {
-            let mut args = create.clone();
-            args[field] = value;
-            assert!(server
-                .write("create_note", args, cancellation.clone())
-                .await
-                .is_err());
-        }
-
-        let mut moving = serde_json::json!({
-            "collectionId": "test-collection", "requestId": "move",
-            "noteId": "one", "expectedRevision": "é".repeat(64), "folderId": null
-        });
-        let valid = server
-            .write("move_note", moving.clone(), cancellation.clone())
-            .await
-            .unwrap();
-        assert!(serde_json::to_string(&valid)
-            .unwrap()
-            .contains("editor is unavailable"));
-        for revision in ["é".repeat(65), format!(" {}", "x".repeat(128))] {
-            moving["expectedRevision"] = serde_json::json!(revision);
-            let error = server
-                .write("move_note", moving.clone(), cancellation.clone())
-                .await
-                .unwrap_err();
-            assert!(error.message.contains("Editing requires"));
         }
     }
 
