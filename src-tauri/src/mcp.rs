@@ -169,6 +169,7 @@ impl Drop for PendingWrite {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct WriteEvent {
     ticket: String,
     operation: &'static str,
@@ -1572,7 +1573,7 @@ mod tests {
         let snapshot = shared_snapshot(snapshot());
         let server = ScratchpadServer::new(snapshot.clone());
         let cancellation = CancellationToken::new();
-        for (operation, mut args) in [
+        let cases = [
             (
                 "create_note",
                 json!({"title":"New", "content":"📝", "folderId":"work"}),
@@ -1602,7 +1603,11 @@ mod tests {
                 "delete_folder",
                 json!({"folderId":"work", "expectedRevision":"r"}),
             ),
-        ] {
+        ];
+        let covered: HashSet<&str> = cases.iter().map(|(operation, _)| *operation).collect();
+        assert_eq!(cases.len(), WRITE_TOOLS.len());
+        assert_eq!(covered, WRITE_TOOLS.into_iter().collect());
+        for (operation, mut args) in cases {
             args["collectionId"] = json!("test-collection");
             args["requestId"] = json!("retry");
             let request = |args| match operation {
